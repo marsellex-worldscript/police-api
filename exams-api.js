@@ -1,5 +1,6 @@
+import {randomInt} from 'node:crypto';
 // Police Department electronic examinations API. Server-only module.
-const SLUGS = new Set(['private', 'captain']);
+const SLUGS = new Set(['private', 'captain', 'attestation']);
 const NICK_RE = /^[A-Za-z0-9_]{3,32}$/;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MODE = new Set(['single', 'multiple', 'text']);
@@ -13,6 +14,13 @@ function validateQuestion(input, HttpError) {
   const answer_mode = String(input.answer_mode || 'single');
   const allow_custom = Boolean(input.allow_custom);
   const question_order = Number(input.question_order || 0);
+  const chapter=Number(input.chapter??1);
+  const rp_steps=Array.isArray(input.rp_steps)?input.rp_steps.map(step=>String(step).trim()):[];
+  const chapterCount=exam_slug==='captain'?3:5;
+  const practical=exam_slug==='attestation'&&chapter===5;
+  if(!Number.isInteger(chapter)||chapter<1||chapter>chapterCount||
+    (practical?(answer_mode!=='text'||rp_steps.length<1||rp_steps.length>5||!rp_steps.every(step=>step&&step.length<=1000)):rp_steps.length>0))
+    throw new HttpError(400,'Проверьте главу и условия RP: от 1 до 5 новых условий');
   const options = Array.isArray(input.options) ? input.options : [];
   const accepted_text = (Array.isArray(input.accepted_text) ? input.accepted_text : [])
     .map(x => String(x).trim()).filter(Boolean);
@@ -21,8 +29,8 @@ function validateQuestion(input, HttpError) {
       accepted_text.length > 20 || accepted_text.some(x => x.length > 250)) {
     throw new HttpError(400, 'Неверные данные вопроса');
   }
-  if (answer_mode === 'text' && (allow_custom || options.length || !accepted_text.length)) {
-    throw new HttpError(400, 'Для свободного ответа укажи допустимые ответы');
+  if (answer_mode === 'text' && (allow_custom || options.length)) {
+    throw new HttpError(400, 'Для свободного ответа не нужны варианты выбора');
   }
   if (answer_mode !== 'text') {
     if (options.length < 2 || options.length > MAX_OPTIONS) throw new HttpError(400, 'Нужно от 2 до 12 вариантов ответа');
@@ -38,11 +46,10 @@ function validateQuestion(input, HttpError) {
     if (!correct || (answer_mode === 'single' && correct !== 1)) {
       throw new HttpError(400, 'Отметь правильные варианты ответа');
     }
-    if (allow_custom && !accepted_text.length) throw new HttpError(400, 'Для варианта «Свой ответ» укажи правильные текстовые ответы');
   }
   return {
     exam_slug, title, description, answer_mode, allow_custom: answer_mode !== 'text' && allow_custom,
-    question_order,
+    question_order,chapter,rp_steps,
     options: answer_mode === 'text' ? [] : options.map(o => ({ id:o.id, text:o.text.trim(), correct:o.correct === true })),
     accepted_text: accepted_text.map(x => x.slice(0,250))
   };
@@ -50,11 +57,10 @@ function validateQuestion(input, HttpError) {
 
 function publicQuestion(q) {
   return { id:q.id, exam_slug:q.exam_slug, question_order:q.question_order, title:q.title,
-    description:q.description, answer_mode:q.answer_mode, allow_custom:q.allow_custom,
+    description:q.description, answer_mode:q.answer_mode, allow_custom:q.allow_custom,chapter:q.chapter,
+    rp_stage:q.rp_steps?.length?{index:0,total:q.rp_steps.length+1,prompt:q.description||q.title}:null,
     options:(q.options || []).map(o => ({ id:o.id,text:o.text })) };
 }
-
-function norm(text) { return String(text).trim().replace(/\s+/g,' ').toLocaleLowerCase('ru-RU'); }
 
 function throttle(req, HttpError) {
   // This is a small process-local safeguard; the network edge should enforce distributed limits.
@@ -68,27 +74,34 @@ function throttle(req, HttpError) {
   if(entry.count>12) throw new HttpError(429,'Слишком много попыток. Повтори позже');
 }
 
-function reviewQuestion(q,a){
+function reviewQuestion(q,a,stages){
  const chosen=Array.isArray(a?.choice_ids)?a.choice_ids:[];
  const free=typeof a?.free_text==='string'?a.free_text.trim():'';
  const accepted=Array.isArray(q.accepted_text)?q.accepted_text:[];
  const opts=Array.isArray(q.options)?q.options:[];
  const right=opts.filter(o=>o.correct===true).map(o=>o.id);
  let is_correct=false;
- if(free)is_correct=accepted.some(t=>norm(t)===norm(free));
+ if(stages||free)is_correct=null;
  else if(q.answer_mode==='text')is_correct=false;
  else is_correct=chosen.length===right.length&&chosen.every(id=>right.includes(id));
  return {question_id:q.id,title:q.title,description:q.description||'',answer_mode:q.answer_mode,
    options:opts.map(o=>({id:o.id,text:o.text,correct:o.correct===true})),
-   accepted_text:accepted,selected_ids:chosen,free_text:free,is_correct};
+   accepted_text:accepted,selected_ids:chosen,free_text:free,is_correct,manual:is_correct===null,
+   chapter:q.chapter,...(stages?{stages:stages.map((answer,i)=>({prompt:i===0?q.description||q.title:q.rp_steps[i-1],answer}))}:{})};
 }
-function grade(questions, answers, HttpError) {
+function grade(questions, answers, progress, HttpError) {
  let score=0;const review=[];
  if(!answers||typeof answers!=='object'||Array.isArray(answers))throw new HttpError(400,'Ответы отсутствуют');
  if(Object.keys(answers).length!==questions.length)throw new HttpError(400,'Ответь на все вопросы');
  const known=new Set(questions.map(q=>q.id));
  if(Object.keys(answers).some(k=>!known.has(k)))throw new HttpError(400,'Обнаружен неизвестный вопрос');
  for(const q of questions){
+  if(q.rp_steps?.length){
+   const stages=progress[q.id];
+   if(!Array.isArray(stages)||stages.length!==q.rp_steps.length+1)throw new HttpError(400,'Заверши все этапы RP-ситуации');
+   review.push(reviewQuestion(q,null,stages));
+   continue;
+  }
   const a=answers[q.id];
   if(!a||typeof a!=='object'||Array.isArray(a))throw new HttpError(400,'Не указан ответ на вопрос');
   const choice=Array.isArray(a.choice_ids)?a.choice_ids:[];
@@ -108,18 +121,33 @@ function grade(questions, answers, HttpError) {
  return {score,review};
 }
 
+export function selectExamQuestions(bank,chapters,HttpError) {
+  return chapters.flatMap((rule,index)=>{
+    const pool=bank.filter(q=>q.chapter===index+1&&Boolean(q.rp_steps?.length)===Boolean(rule.rp));
+    if(pool.length<rule.count)throw new HttpError(409,`Глава ${index+1} ещё не заполнена: ${pool.length} из ${rule.count}`);
+    if(rule.random){
+      for(let i=0;i<rule.count;i++){
+        const j=randomInt(i,pool.length);
+        [pool[i],pool[j]]=[pool[j],pool[i]];
+      }
+    }
+    return pool.slice(0,rule.count);
+  });
+}
+
 export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError}) {
   const path=url.pathname;
   if(!path.startsWith('/api/exams')) return false;
-  const order='order=question_order.asc,created_at.asc';
-  const fields='id,exam_slug,question_order,title,description,answer_mode,allow_custom,options,accepted_text,created_at,updated_at';
+  const fields='id,exam_slug,question_order,title,description,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
   const known=slug=>{if(!SLUGS.has(slug))throw new HttpError(404,'Экзамен не найден');return slug;};
-  const getExam=async slug=>{const a=await supabase('GET',`pd_exams?${new URLSearchParams({slug:`eq.${known(slug)}`,select:'slug,title,description,pass_percent,active',limit:'1'})}`);if(!a?.length)throw new HttpError(404,'Экзамен не найден');return a[0];};
-  const getQuestions=slug=>supabase('GET',`pd_exam_questions?${new URLSearchParams({exam_slug:`eq.${known(slug)}`,select:fields,order:'question_order.asc,created_at.asc',limit:'300'})}`);
-  const examMatch=/^\/api\/exams\/(private|captain)$/.exec(path);
-  const submitMatch=/^\/api\/exams\/(private|captain)\/submit$/.exec(path);
-  const manageMatch=/^\/api\/exams\/admin\/(private|captain)$/.exec(path);
+  const getExam=async slug=>{const a=await supabase('GET',`pd_exams?${new URLSearchParams({slug:`eq.${known(slug)}`,select:'slug,title,description,pass_percent,active,chapters',limit:'1'})}`);if(!a?.length)throw new HttpError(404,'Экзамен не найден');return a[0];};
+  const getQuestions=slug=>supabase('GET',`pd_exam_questions?${new URLSearchParams({exam_slug:`eq.${known(slug)}`,select:fields,order:'chapter.asc,question_order.asc,created_at.asc,id.asc',limit:'1000'})}`);
+  const examMatch=/^\/api\/exams\/(private|captain|attestation)$/.exec(path);
+  const startMatch=/^\/api\/exams\/(private|captain|attestation)\/start$/.exec(path);
+  const stepMatch=/^\/api\/exams\/(private|captain|attestation)\/step$/.exec(path);
+  const submitMatch=/^\/api\/exams\/(private|captain|attestation)\/submit$/.exec(path);
+  const manageMatch=/^\/api\/exams\/admin\/(private|captain|attestation)$/.exec(path);
   const questionMatch=/^\/api\/exams\/admin\/questions\/([0-9a-f-]+)$/i.exec(path);
 
   if(req.method==='GET'&&path==='/api/exams'){
@@ -128,25 +156,61 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
       supabase('GET','pd_exam_questions?select=id,exam_slug&limit=500')]);
     send(res,200,{ok:true,exams:exams.filter(x=>x.active).map(x=>({...x,question_count:questions.filter(q=>q.exam_slug===x.slug).length}))});return true;
   }
+  const sessionById=async (id,slug)=>{
+    if(!ID_RE.test(id||''))throw new HttpError(400,'Начни экзамен заново');
+    const filters=new URLSearchParams({id:'eq.'+id,exam_slug:'eq.'+slug,expires_at:'gt.'+new Date().toISOString(),limit:'1'});
+    const [session]=await supabase('GET','pd_exam_sessions?'+filters);
+    if(!session)throw new HttpError(404,'Попытка истекла. Начни экзамен заново');
+    return session;
+  };
   if(req.method==='GET'&&examMatch){
     const exam=await getExam(examMatch[1]);if(!exam.active)throw new HttpError(404,'Экзамен недоступен');
-    const questions=await getQuestions(exam.slug);
-    send(res,200,{ok:true,exam,questions:questions.map(publicQuestion)});return true;
+    send(res,200,{ok:true,exam});return true;
+  }
+  if(req.method==='POST'&&startMatch){
+    throttle(req,HttpError);
+    const input=await bodyJson(req,1024),nickname=String(input.nickname||'').trim();
+    if(!NICK_RE.test(nickname))throw new HttpError(400,'Укажи игровой ник (3–32 символа)');
+    const exam=await getExam(startMatch[1]);if(!exam.active)throw new HttpError(404,'Экзамен недоступен');
+    const bank=await getQuestions(exam.slug);
+    const questions=selectExamQuestions(bank,exam.chapters,HttpError);
+    const now=new Date().toISOString();
+    await supabase('DELETE','pd_exam_sessions?'+new URLSearchParams({expires_at:'lt.'+now}));
+    const [session]=await supabase('POST','pd_exam_sessions?select=id',{
+      exam_slug:exam.slug,nickname,questions,pass_percent:exam.pass_percent
+    },{prefer:'return=representation'});
+    if(!session)throw new HttpError(502,'Не удалось начать экзамен');
+    send(res,201,{ok:true,session_id:session.id,exam,questions:questions.map(publicQuestion)});return true;
+  }
+  if(req.method==='POST'&&stepMatch){
+    const input=await bodyJson(req,8000),session=await sessionById(input.session_id,stepMatch[1]);
+    const question=session.questions.find(q=>q.id===input.question_id);
+    const steps=question?.rp_steps, previous=session.progress[input.question_id]||[];
+    const answer=typeof input.answer==='string'?input.answer.trim():'';
+    if(!steps?.length||!Number.isInteger(input.index)||!answer||answer.length>1000)
+      throw new HttpError(400,'Заполни ответ на этот этап');
+    const stageAfter=index=>index>=steps.length?null:{index:index+1,total:steps.length+1,prompt:steps[index]};
+    if(input.index===previous.length-1&&previous.at(-1)===answer){
+      send(res,200,{ok:true,stage:stageAfter(input.index)});return true;
+    }
+    if(input.index!==previous.length||input.index>steps.length)
+      throw new HttpError(409,'Этот этап уже закрыт или ещё недоступен');
+    const progress={...session.progress,[question.id]:[...previous,answer]};
+    const filters=new URLSearchParams({id:'eq.'+session.id,version:'eq.'+session.version,select:'id'});
+    const changed=await supabase('PATCH','pd_exam_sessions?'+filters,{progress,version:session.version+1},{prefer:'return=representation'});
+    if(!changed.length)throw new HttpError(409,'Ответ уже изменился. Повтори действие');
+    send(res,200,{ok:true,stage:stageAfter(input.index)});return true;
   }
   if(req.method==='POST'&&submitMatch){
     throttle(req,HttpError);
-    const slug=known(submitMatch[1]);
-    const input=await bodyJson(req,45000);
-    const nickname=String(input.nickname||'').trim();
-    if(!NICK_RE.test(nickname))throw new HttpError(400,'Укажи игровой ник (3–32 символа, латиница, цифры и _)');
-    const exam=await getExam(slug);if(!exam.active)throw new HttpError(404,'Экзамен недоступен');
-    const questions=await getQuestions(slug);
-    if(!questions.length)throw new HttpError(409,'В этом экзамене пока нет вопросов');
-    const {score,review}=grade(questions,input.answers,HttpError), total=questions.length;
-    const status=score/total*100>=exam.pass_percent?'passed':'failed';
+    const slug=known(submitMatch[1]),input=await bodyJson(req,180000);
+    const session=await sessionById(input.session_id,slug);
+    const {nickname,questions,pass_percent}=session;
+    const {score,review}=grade(questions,input.answers,session.progress,HttpError), total=questions.length;
+    const status=review.some(row=>row.manual)?'pending_review':score/total*100>=pass_percent?'passed':'failed';
     const out=await supabase('POST','pd_exam_attempts?select=id,exam_slug,nickname,score,total,pass_percent,status,submitted_at',{
-      exam_slug:slug,nickname,answers:input.answers,review,score,total,pass_percent:exam.pass_percent,status
-    },{prefer:'return=representation'});
+      exam_slug:slug,nickname,answers:input.answers,review,score,total,pass_percent,status,session_id:session.id
+    },{prefer:'return=representation',conflictMessage:'Эта попытка уже отправлена'});
     if(!out?.[0])throw new HttpError(502,'Не удалось сохранить результат');
     send(res,201,{ok:true,result:out[0]});return true;
   }
@@ -167,6 +231,27 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     send(res,200,{ok:true,items:rows.slice(0,limit),has_more:rows.length>limit,next_offset:rows.length>limit?offset+limit:null});return true;
   }
   const detailMatch=/^\/api\/exams\/admin\/attempts\/([0-9a-f-]+)$/i.exec(path);
+  if(req.method==='PATCH'&&detailMatch){
+    const actor=await admin(),id=detailMatch[1],input=await bodyJson(req,16000);
+    if(!ID_RE.test(id)||!['passed','failed'].includes(input.status))throw new HttpError(400,'Выбери решение по экзамену');
+    const filters=new URLSearchParams({id:'eq.'+id,status:'eq.pending_review',select:'id,review',limit:'1'});
+    const [attempt]=await supabase('GET','pd_exam_attempts?'+filters);
+    if(!attempt)throw new HttpError(409,'Эта сдача уже проверена или отсутствует');
+    const manual=attempt.review.filter(q=>q.manual);
+    const marks=input.marks;
+    if(!manual.length||!marks||typeof marks!=='object'||Array.isArray(marks)||
+      Object.keys(marks).length!==manual.length||manual.some(q=>typeof marks[q.question_id]!=='boolean'))
+      throw new HttpError(400,'Отметь каждый текстовый ответ как верный или неверный');
+    const review=attempt.review.map(q=>q.manual?{...q,is_correct:marks[q.question_id]}:q);
+    filters.delete('limit');
+    filters.set('select','id');
+    const rows=await supabase('PATCH','pd_exam_attempts?'+filters,{
+      review,score:review.filter(q=>q.is_correct===true).length,status:input.status,
+      reviewed_by:actor.login,reviewed_at:new Date().toISOString()
+    },{prefer:'return=representation'});
+    if(!rows.length)throw new HttpError(409,'Эта сдача уже проверена');
+    send(res,200,{ok:true});return true;
+  }
   if(req.method==='GET'&&detailMatch){
     await admin();const id=detailMatch[1];
     if(!ID_RE.test(id))throw new HttpError(400,'Неверный ID сдачи');
