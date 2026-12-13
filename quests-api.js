@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import { handleFrozenPoints } from './frozen-points-api.js';
 /* Police Department — quests, approvals and point exchange.
    All read/write access flows through the WS session identity.
@@ -237,7 +238,7 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    const id=memberMatch[1],rows=await supabase('GET',`pd_quest_members?${qstr({select:COLS,id:`eq.${id}`,limit:'1'})}`),member=rows?.[0];
    if(!member)throw new HttpError(404,'Сотрудник не найден');
    if(!(member.track==='blacklist'?canManageBlacklist(member.department):canEdit(member.department,member.track)))throw new HttpError(403,'Нельзя менять данные чужого департамента');
-   const b=await bodyJson(req,12000),record={updated_at:new Date().toISOString()};
+   const b=await bodyJson(req,20000),record={updated_at:new Date().toISOString()};
    if(member.track==='blacklist'&&b.remove_from_blacklist===true){
      record.blacklist_removed_at=record.updated_at;
    }else{
@@ -246,13 +247,20 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
        if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
        record.display_nickname=nickname===member.nickname?null:nickname;
      }
+     if(Object.hasOwn(b,'proof_entries')){
+       const entries=b.proof_entries;
+       if(!Array.isArray(entries)||entries.length>10||entries.some(entry=>!entry||typeof entry.label!=='string'||
+         !entry.label.trim()||entry.label.trim().length>80||typeof entry.url!=='string'||(entry.url.trim()&&!safeUrl(entry.url.trim()))))
+         throw new HttpError(400,'Проверьте текст и HTTPS-ссылки на наказания');
+       record.proof=JSON.stringify(entries.map(entry=>({label:entry.label.trim(),url:entry.url.trim()})));
+     }
      if(Object.hasOwn(b,'proof_links')){
        const links=String(b.proof_links??'').split(/[\n|]+/).map(x=>x.trim()).filter(Boolean);
        if(links.length>10||links.some(link=>!safeUrl(link)))throw new HttpError(400,'Добавьте до 10 HTTPS-ссылок');
        record.proof=[...new Set(links)].join('\n');
      }
      for(const [field,limit] of Object.entries({account_number:30,warnings:180,note:500,proof:300,reprimands:180})){
-       if(Object.hasOwn(b,field)&&!(field==='proof'&&Object.hasOwn(b,'proof_links')))record[field]=textField(b[field],limit);
+       if(Object.hasOwn(b,field)&&!(field==='proof'&&(Object.hasOwn(b,'proof_links')||Object.hasOwn(b,'proof_entries'))))record[field]=textField(b[field],limit);
      }
    }
    const updated=await supabase('PATCH',`pd_quest_members?${qstr({id:`eq.${id}`,select:COLS})}`,record,{prefer:'return=representation',conflictMessage:'Этот ник уже есть в департаменте'});
@@ -274,14 +282,42 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
      p_reviewer:u.login,p_reason:reason||'Ручная корректировка баллов'},{errors:{PT422:'Недостаточно баллов'}});
    return returnJSON(200,{item:result});
  }
+ const rewardMatch=/^\/api\/portal\/quests\/rewards\/([a-z0-9_-]{2,80})$/i.exec(path);
+ if((req.method==='POST'&&path==='/api/portal/quests/rewards')||(rewardMatch&&req.method==='DELETE')){
+   requireManager();
+   if(rewardMatch){
+     const rows=await supabase('PATCH',`pd_quest_rewards?${qstr({id:`eq.${rewardMatch[1]}`,active:'eq.true',select:'id'})}`,
+       {active:false},{prefer:'return=representation'});
+     if(!rows?.length)throw new HttpError(404,'Пункт не найден');
+     return returnJSON(200,{});
+   }
+   const b=await bodyJson(req,10000),title=textField(b.title,160);
+   const cost=b.cost===''||b.cost==null?null:num(b.cost,0,1000000);
+   if(!title||!['senior','leader'].includes(b.audience)||(b.cost!==''&&b.cost!=null&&cost===null))
+     throw new HttpError(400,'Проверьте название, раздел и стоимость');
+   const [item]=await supabase('POST','pd_quest_rewards?select='+REWARD,{
+     id:randomUUID(),title,cost,audience:b.audience,conditions:textField(b.conditions,1400),
+     requires_approval:true,active:true,sort_order:10000
+   },{prefer:'return=representation'});
+   return returnJSON(201,{item});
+ }
  const tableMatch=/^\/api\/portal\/quests\/(catalog|rewards)\/([a-z0-9_-]{2,80})$/i.exec(path);
  if(req.method==='PUT'&&tableMatch){
-   requireManager();const kind=tableMatch[1],id=tableMatch[2],b=await bodyJson(req,2400);
+   requireManager();const kind=tableMatch[1],id=tableMatch[2],b=await bodyJson(req,10000);
    const fields=kind==='catalog'?['title','audience','points_min','points_max','requirements','daily_limit','weekly_limit','active']:['title','audience','cost','conditions','requires_approval','active'];
    const record={};for(const f of fields)if(Object.hasOwn(b,f))record[f]=b[f];
    if(Object.hasOwn(record,'title'))record.title=textField(record.title,160);
    if(Object.hasOwn(record,'requirements'))record.requirements=textField(record.requirements,1400);
    if(Object.hasOwn(record,'conditions'))record.conditions=textField(record.conditions,1400);
+   if(kind==='rewards') {
+     if(Object.hasOwn(record,'title')&&!record.title)throw new HttpError(400,'Введите название');
+     if(Object.hasOwn(record,'cost')){
+       const cost=record.cost==null||record.cost===''?null:num(record.cost,0,1000000);
+       if(cost===null&&record.cost!==null&&record.cost!=='')throw new HttpError(400,'Проверьте стоимость');
+       record.cost=cost;
+       if(b.reset_cost_label===true)record.cost_label=null;
+     }
+   }
    const table=kind==='catalog'?'pd_quest_catalog':'pd_quest_rewards',columns=kind==='catalog'?ITEM:REWARD;
    const results=await supabase('PATCH',`${table}?${qstr({id:`eq.${id}`,select:columns})}`,record,{prefer:'return=representation'});
    if(!results?.length)throw new HttpError(404,'Не найдено');return returnJSON(200,{item:results[0]});
