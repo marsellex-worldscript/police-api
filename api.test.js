@@ -7,7 +7,7 @@ import { createApp } from './server.js';
 
 const TOKEN = 'a'.repeat(64);
 const UID = '31bf20da-3c21-401f-a229-12d6cf7a9d33';
-function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, siteVersion, profileRequest, saveAvatar, lockedSlots, saveActivity} = {}) {
+function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinderGuide, saveLeadership, saveBinder, binderRow, uploadImage, saveNews, saveNewsAsset, savePersonnel, siteVersion, profileRequest, saveAvatar, lockedSlots, saveActivity, changeRole} = {}) {
   const records = [];
   const request = async (url, options) => {
     const u = new URL(url);
@@ -20,6 +20,7 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinde
     else if (path === 'rpc/ws_profile_logout') response = { ok: 1 };
     else if (path === 'ws_sessions') response = [{ created_at: new Date().toISOString() }];
     else if (path === 'pd_ws_roles') response = [{ role, department: 'LSPD' }];
+    else if (path === 'rpc/pd_ws_change_role' && changeRole) response = changeRole(body);
     else if (path === 'rpc/pd_minister_locked_slots' && lockedSlots) response = lockedSlots(body);
     else if (path === 'pd_portal_chiefs' && saveActivity && options.method === 'GET') response = [{account_number:'522501'}];
     else if (path === 'pd_chief_ao_daily' && saveActivity) response = saveActivity(body);
@@ -685,4 +686,26 @@ test('site versions use the authenticated author and guard concurrent edits',asy
   await withApp(async base=>{
     assert.equal((await api(base,path,'POST',{id:UID,body:'Изменение'},TOKEN))[0],403);
   },{},fakeDatabase({role:'minister'}));
+});
+
+test('role changes use only the authenticated actor and require a role to revoke', async () => {
+  const grant={target_id:'employee',role:'swat_commander',department:'ALL',actor:'spoofed'};
+  const calls=[];
+  await withApp(async base=>{
+    assert.equal((await api(base,'/api/roles/assign','POST',grant))[0],401);
+    assert.equal((await api(base,'/api/roles/revoke','POST',{target_id:'employee'},TOKEN))[0],400);
+    assert.equal((await api(base,'/api/roles/assign','POST',{...grant,department:'LSPD'},TOKEN))[0],400);
+    assert.equal((await api(base,'/api/roles/assign','POST',grant,TOKEN))[0],200);
+    assert.equal((await api(base,'/api/roles/revoke','POST',{...grant,role:'fbi_hrt_director'},TOKEN))[0],200);
+  },{},fakeDatabase({role:'admin',changeRole:body=>{calls.push(body);return {changed:true};}}));
+  assert.deepEqual(calls,[
+    {p_actor:'tester',p_target:'employee',p_role:'swat_commander',p_dept:'ALL',p_revoke:false},
+    {p_actor:'tester',p_target:'employee',p_role:'fbi_hrt_director',p_dept:'ALL',p_revoke:true}
+  ]);
+  await withApp(async base=>{
+    assert.equal((await api(base,'/api/roles/assign','POST',grant,TOKEN))[0],403);
+  },{},fakeDatabase({role:'minister'}));
+  await withApp(async base=>{
+    assert.equal((await api(base,'/api/roles/assign','POST',grant,TOKEN))[0],403);
+  },{},fakeDatabase({role:'swat_commander'}));
 });
