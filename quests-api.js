@@ -6,7 +6,7 @@ const DEPTS = new Set(['LSPD','SFPD','LVPD']);
 const TRACKS = new Set(['senior','leader','blacklist']);
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z0-9_\-]{2,80}$/i;
-const COLS = 'id,department,nickname,account_number,track,balance,warnings,proof,note,updated_at';
+const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,proof,note,display_nickname,updated_at';
 const ITEM = 'id,title,audience,points_min,points_max,calc_type,requirements,daily_limit,weekly_limit,active,sort_order';
 const REWARD = 'id,title,audience,cost,conditions,requires_approval,active,sort_order';
 const REQ = 'id,kind,department,track,nickname,requested_by,item_id,item_title,quantity,points,evidence_url,note,status,reviewed_by,review_note,created_at,reviewed_at';
@@ -19,6 +19,8 @@ const num = (v,min,max) => { const n=Number(v); return Number.isFinite(n)&&n>=mi
 const needsLogin = (u,HttpError) => {if(!u?.login)throw new HttpError(401,'Требуется авторизация');};
 const rankTrack = u => u.role==='leader'?'leader':'senior';
 const safeUrl = s => {try{const u=new URL(s);return u.protocol==='https:' && !u.username && !u.password && s.length<=850;}catch{return false}};
+const isoDay = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
 const WORKSPACE_ERRORS = {
  PT400:'Проверьте данные операции',PT403:'Недостаточно прав',PT404:'Запись не найдена',
  PT409:'Запись уже обработана или требует сверки в реестре'
@@ -93,7 +95,9 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(!UUID.test(b.id)||!UUID.test(b.member_id)||!/^\d{4}-\d{2}-\d{2}$/.test(b.event_date)
      || !Number.isFinite(Date.parse(b.event_date))||new Date(b.event_date).toISOString().slice(0,10)!==b.event_date
      || amount===null||!textField(b.description,500))throw new HttpError(400,'Укажите шефа, дату, баллы и причину');
-   const result=await rpc('pd_quest_record_chief_work',{p_id:b.id,p_member:b.member_id,p_date:b.event_date,
+   const end=b.period_end??b.event_date;
+   if(!isoDay(end)||end<b.event_date)throw new HttpError(400,'Проверьте даты периода');
+   const result=await rpc('pd_quest_record_work_period',{p_id:b.id,p_member:b.member_id,p_start:b.event_date,p_end:end,
      p_amount:amount,p_reason:textField(b.description,500),p_actor:u.login},{errors:WORKSPACE_ERRORS});
    return returnJSON(200,{item:result});
  }
@@ -110,6 +114,25 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    const result=await rpc('pd_record_quest_exchange',{p_id:b.id,p_member:b.member_id,p_track:b.track,p_date:date,
      p_before:before,p_amount:amount,p_description:description,p_actor:u.login},{errors:WORKSPACE_ERRORS});
    return returnJSON(201,{item:result});
+ }
+ const historyEdit=/^\/api\/portal\/quests\/history\/(legacy|manual|ledger|work)\/([0-9a-f-]+)$/i.exec(path);
+ if(req.method==='PUT'&&historyEdit){
+   if(!manage&&level!=='leader')throw new HttpError(403,'Недостаточно прав');
+   const [,source,id]=historyEdit;
+   if(!(source==='legacy'?/^\d{1,18}$/.test(id):UUID.test(id)))throw new HttpError(400,'Неверная запись');
+   const b=await bodyJson(req,4000),date=b.event_date,end=b.period_end||null;
+   const nickname=textField(b.nickname,80),description=textField(b.description,500);
+   const amount=num(b.amount,-1000000,1000000);
+   const before=b.before_points==null||b.before_points===''?null:num(b.before_points,0,1000000000);
+   if(!isoDay(date)||!nickname||!description||b.amount==null||b.amount===''||amount===null||
+      (b.before_points!==undefined&&b.before_points!==''&&before===null)||
+      (before!==null&&before+amount<0)||(end&&(!isoDay(end)||end<date)))
+     throw new HttpError(400,'Проверьте данные записи');
+   await rpc('pd_quest_edit_history',{p_source:source,p_id:id,p_actor:u.login,p_data:{
+     nickname,event_date:date,date_text:null,period_end:end,amount,description,
+     before_points:before,after_points:before===null?null:before+amount
+   }},{errors:WORKSPACE_ERRORS});
+   return returnJSON(200,{});
  }
  const thawMatch=/^\/api\/portal\/quests\/exchange\/(\d{1,18})\/thaw-marker$/.exec(path);
  if(req.method==='POST'&&thawMatch){
@@ -202,21 +225,34 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    return returnJSON(201,{item:created?.[0]});
  }
  const memberMatch=/^\/api\/portal\/quests\/members\/([0-9a-f-]{36})$/i.exec(path);
+ if(req.method==='DELETE'&&memberMatch){
+   if(!manage&&level!=='leader')throw new HttpError(403,'Недостаточно прав');
+   if(!UUID.test(memberMatch[1]))throw new HttpError(400,'Неверный участник');
+   await rpc('pd_quest_remove_member',{p_id:memberMatch[1],p_actor:u.login},{errors:{
+     ...WORKSPACE_ERRORS,PT409:'Сначала обработайте заявки сотрудника'
+   }});
+   return returnJSON(200,{});
+ }
  if(req.method==='PUT'&&memberMatch){
    const id=memberMatch[1],rows=await supabase('GET',`pd_quest_members?${qstr({select:COLS,id:`eq.${id}`,limit:'1'})}`),member=rows?.[0];
    if(!member)throw new HttpError(404,'Сотрудник не найден');
    if(!(member.track==='blacklist'?canManageBlacklist(member.department):canEdit(member.department,member.track)))throw new HttpError(403,'Нельзя менять данные чужого департамента');
-   const b=await bodyJson(req,4000),record={updated_at:new Date().toISOString()};
+   const b=await bodyJson(req,12000),record={updated_at:new Date().toISOString()};
    if(member.track==='blacklist'&&b.remove_from_blacklist===true){
      record.blacklist_removed_at=record.updated_at;
    }else{
-     if(member.track==='senior'&&Object.hasOwn(b,'nickname')){
+     if(Object.hasOwn(b,'nickname')){
        const nickname=textField(b.nickname,80);
        if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
        record.display_nickname=nickname===member.nickname?null:nickname;
      }
+     if(Object.hasOwn(b,'proof_links')){
+       const links=String(b.proof_links??'').split(/[\n|]+/).map(x=>x.trim()).filter(Boolean);
+       if(links.length>10||links.some(link=>!safeUrl(link)))throw new HttpError(400,'Добавьте до 10 HTTPS-ссылок');
+       record.proof=[...new Set(links)].join('\n');
+     }
      for(const [field,limit] of Object.entries({account_number:30,warnings:180,note:500,proof:300,reprimands:180})){
-       if(Object.hasOwn(b,field))record[field]=textField(b[field],limit);
+       if(Object.hasOwn(b,field)&&!(field==='proof'&&Object.hasOwn(b,'proof_links')))record[field]=textField(b[field],limit);
      }
    }
    const updated=await supabase('PATCH',`pd_quest_members?${qstr({id:`eq.${id}`,select:COLS})}`,record,{prefer:'return=representation',conflictMessage:'Этот ник уже есть в департаменте'});
