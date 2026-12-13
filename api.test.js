@@ -709,3 +709,27 @@ test('role changes use only the authenticated actor and require a role to revoke
     assert.equal((await api(base,'/api/roles/assign','POST',grant,TOKEN))[0],403);
   },{},fakeDatabase({role:'swat_commander'}));
 });
+
+test('only developers can grant administrator, minister and developer roles',async()=>{
+  const assignments=[
+    ['developer','ALL'],['admin','ALL'],['minister','ALL'],['leader','LVPD'],['senior','SFPD'],
+    ['swat_commander','ALL'],['fbi_hrt_director','ALL']
+  ];
+  const actors={
+    developer:assignments.map(([role])=>role),
+    admin:['leader','senior','swat_commander','fbi_hrt_director'],
+    minister:['leader','senior'],
+    leader:[],senior:[]
+  };
+  for(const [actor,allowed] of Object.entries(actors)){
+    const writes=[];
+    await withApp(async base=>{
+      for(const [role,department] of assignments){
+        const [status]=await api(base,'/api/roles/assign','POST',{target_id:'employee',role,department},TOKEN);
+        assert.equal(status,allowed.includes(role)?200:403,`${actor} → ${role}`);
+      }
+      assert.equal((await api(base,'/api/site/developer-bootstrap','POST',{},TOKEN))[0],404);
+    },{},fakeDatabase({role:actor,changeRole:body=>{writes.push(body.p_role);return {changed:true};}}));
+    assert.deepEqual(writes,allowed);
+  }
+});

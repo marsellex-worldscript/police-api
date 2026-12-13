@@ -13,7 +13,8 @@ const DEFAULT_ORIGINS = ['https://marsellex.ru', 'https://www.marsellex.ru'];
 const PUBLIC_COLUMNS = 'id,department,nickname,account_number,punishment_type,article,reason,evidence_url,issued_by,redemption_type,redemption_proof_url,redemption_proof_label,status,issued_at,paid_at,paid_by,created_at,updated_at,version';
 const DEPARTMENTS = new Set(['LSPD', 'SFPD', 'LVPD']);
 const DEPARTMENT_ROLES = new Set(['leader','senior']);
-const GLOBAL_ROLES = new Set(['developer','admin','minister','swat_commander','fbi_hrt_director']);
+const SPECIAL_UNIT_ROLES = new Set(['swat_commander','fbi_hrt_director']);
+const GLOBAL_ROLES = new Set(['developer','admin','minister',...SPECIAL_UNIT_ROLES]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDEMPTION_TYPES = new Set(['none', 'payment', 'duty', 'conversation', 'demotion', 'other']);
 const SEARCH_RE = /^[\p{L}\p{N}_.\- ]{1,100}$/u;
@@ -228,7 +229,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
@@ -293,19 +294,6 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         if (result!==true) throw new HttpError(409,'Administrator already exists');
         return send(res,200,{ok:true});
       }
-      if (req.method === 'POST' && url.pathname === '/api/site/developer-bootstrap') {
-        limitLogin(req);
-        const user=await identity(req);
-        if(user.role!=='admin') throw new HttpError(403,'Access denied');
-        const input=await bodyJson(req,1024);
-        const supplied=input.bootstrap_token;
-        const secret=env.PD_DEVELOPER_BOOTSTRAP_TOKEN||'';
-        if(typeof supplied!=='string'||secret.length<32||supplied.length!==secret.length||
-            !timingSafeEqual(Buffer.from(supplied),Buffer.from(secret))) throw new HttpError(403,'Access denied');
-        const result=await rpc('pd_ws_initial_developer',{p_login:user.login});
-        if(result!==true) throw new HttpError(409,'Developer already assigned');
-        return send(res,200,{ok:true});
-      }
       if (req.method === 'GET' && url.pathname === '/api/roles/users') {
         const user=await identity(req); requireManager(user);
         const search=String(url.searchParams.get('search')||'').trim().toLowerCase();
@@ -337,6 +325,8 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
           throw new HttpError(400,'Выберите роль и департамент');
         if(!user.is_admin&&!scoped) throw new HttpError(403,'Недостаточно прав');
         const revoke=url.pathname.endsWith('/revoke');
+        if(!revoke&&user.role==='admin'&&!scoped&&!SPECIAL_UNIT_ROLES.has(role))
+          throw new HttpError(403,'Недостаточно прав');
         const result=await rpc('pd_ws_change_role',{
           p_actor:user.login,p_target:target,p_role:role,p_dept:department,p_revoke:revoke
         },{errors:{
