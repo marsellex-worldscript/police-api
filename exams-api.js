@@ -1,4 +1,5 @@
 import {randomInt} from 'node:crypto';
+import {uploadPortalImage} from './portal-image.js';
 // Police Department electronic examinations API. Server-only module.
 const SLUGS = new Set(['private', 'captain', 'attestation']);
 const NICK_RE = /^[A-Za-z0-9_]{3,32}$/;
@@ -7,7 +8,7 @@ const MODE = new Set(['single', 'multiple', 'text']);
 const MAX_OPTIONS = 12;
 const ipAttempts = new Map();
 
-function validateQuestion(input, HttpError) {
+function validateQuestion(input, HttpError, supabaseUrl) {
   const title = String(input.title || '').trim();
   const description = String(input.description || '').trim();
   const exam_slug = String(input.exam_slug || '').trim();
@@ -47,8 +48,18 @@ function validateQuestion(input, HttpError) {
       throw new HttpError(400, 'Отметь правильные варианты ответа');
     }
   }
+  const image = {};
+  if (Object.hasOwn(input,'image_url')) {
+    const prefix = supabaseUrl + '/storage/v1/object/public/pd-portal-pictures/exam-questions/';
+    const url = input.image_url;
+    if (url !== null && (typeof url !== 'string' || !url.startsWith(prefix) ||
+        !/^[a-f0-9]{32}\.webp$/.test(url.slice(prefix.length)))) {
+      throw new HttpError(400,'Загрузите иллюстрацию с компьютера');
+    }
+    image.image_url = url;
+  }
   return {
-    exam_slug, title, description, answer_mode, allow_custom: answer_mode !== 'text' && allow_custom,
+    ...image, exam_slug, title, description, answer_mode, allow_custom: answer_mode !== 'text' && allow_custom,
     question_order,chapter,rp_steps,
     options: answer_mode === 'text' ? [] : options.map(o => ({ id:o.id, text:o.text.trim(), correct:o.correct === true })),
     accepted_text: accepted_text.map(x => x.slice(0,250))
@@ -57,7 +68,7 @@ function validateQuestion(input, HttpError) {
 
 function publicQuestion(q) {
   return { id:q.id, exam_slug:q.exam_slug, question_order:q.question_order, title:q.title,
-    description:q.description, answer_mode:q.answer_mode, allow_custom:q.allow_custom,chapter:q.chapter,
+    description:q.description, image_url:q.image_url??null, answer_mode:q.answer_mode, allow_custom:q.allow_custom,chapter:q.chapter,
     rp_stage:q.rp_steps?.length?{index:0,total:q.rp_steps.length+1,prompt:q.description||q.title}:null,
     options:(q.options || []).map(o => ({ id:o.id,text:o.text })) };
 }
@@ -84,7 +95,7 @@ function reviewQuestion(q,a,stages){
  if(stages||free)is_correct=null;
  else if(q.answer_mode==='text')is_correct=false;
  else is_correct=chosen.length===right.length&&chosen.every(id=>right.includes(id));
- return {question_id:q.id,title:q.title,description:q.description||'',answer_mode:q.answer_mode,
+ return {question_id:q.id,title:q.title,description:q.description||'',image_url:q.image_url??null,answer_mode:q.answer_mode,
    options:opts.map(o=>({id:o.id,text:o.text,correct:o.correct===true})),
    accepted_text:accepted,selected_ids:chosen,free_text:free,is_correct,manual:is_correct===null,
    chapter:q.chapter,...(stages?{stages:stages.map((answer,i)=>({prompt:i===0?q.description||q.title:q.rp_steps[i-1],answer}))}:{})};
@@ -135,10 +146,10 @@ export function selectExamQuestions(bank,chapters,HttpError) {
   });
 }
 
-export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError}) {
+export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError,storageUpload,supabaseUrl}) {
   const path=url.pathname;
   if(!path.startsWith('/api/exams')) return false;
-  const fields='id,exam_slug,question_order,title,description,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
+  const fields='id,exam_slug,question_order,title,description,image_url,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
   const known=slug=>{if(!SLUGS.has(slug))throw new HttpError(404,'Экзамен не найден');return slug;};
   const getExam=async slug=>{const a=await supabase('GET',`pd_exams?${new URLSearchParams({slug:`eq.${known(slug)}`,select:'slug,title,description,pass_percent,active,chapters',limit:'1'})}`);if(!a?.length)throw new HttpError(404,'Экзамен не найден');return a[0];};
@@ -150,6 +161,13 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   const manageMatch=/^\/api\/exams\/admin\/(private|captain|attestation)$/.exec(path);
   const questionMatch=/^\/api\/exams\/admin\/questions\/([0-9a-f-]+)$/i.exec(path);
 
+  if(req.method==='POST'&&path==='/api/exams/admin/question-image'){
+    await admin();
+    const {url:image_url}=await uploadPortalImage({
+      bodyJson,req,HttpError,storageUpload,folder:'exam-questions',size:{width:1600,height:1600}
+    });
+    send(res,201,{ok:true,image_url});return true;
+  }
   if(req.method==='GET'&&path==='/api/exams'){
     const [exams,questions]=await Promise.all([
       supabase('GET','pd_exams?select=slug,title,description,pass_percent,active&order=created_at.asc'),
@@ -284,7 +302,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   }
   if(req.method==='POST'&&path==='/api/exams/admin/questions'){
     const u=await admin();const input=await bodyJson(req,30000);
-    const question={...validateQuestion(input,HttpError),created_by:u.login,updated_by:u.login};
+    const question={...validateQuestion(input,HttpError,supabaseUrl),created_by:u.login,updated_by:u.login};
     const out=await supabase('POST','pd_exam_questions?select=id',question,{prefer:'return=representation'});
     if(!out?.[0])throw new HttpError(502,'Вопрос не создан');
     send(res,201,{ok:true,id:out[0].id});return true;
@@ -294,7 +312,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     const u=await admin();
     if(req.method==='PATCH'){
       const input=await bodyJson(req,30000);
-      const question={...validateQuestion(input,HttpError),updated_by:u.login,updated_at:new Date().toISOString()};
+      const question={...validateQuestion(input,HttpError,supabaseUrl),updated_by:u.login,updated_at:new Date().toISOString()};
       const out=await supabase('PATCH',`pd_exam_questions?${new URLSearchParams({id:`eq.${id}`,select:'id'})}`,question,{prefer:'return=representation'});
       if(!out?.[0])throw new HttpError(404,'Вопрос не найден');
       send(res,200,{ok:true});return true;
