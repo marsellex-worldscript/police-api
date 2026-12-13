@@ -378,6 +378,20 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       }
 
       const idMatch = /^\/api\/punishments\/([0-9a-f-]+)$/i.exec(url.pathname);
+      if (req.method === 'DELETE' && idMatch) {
+        const id = idMatch[1];
+        if (!UUID_RE.test(id)) throw new HttpError(400, 'Invalid record ID');
+        const user = await identity(req);
+        if (!['leader','minister','admin','developer'].includes(user.role)) throw new HttpError(403, 'Недостаточно прав');
+        const input = await bodyJson(req, 512);
+        const version = input.expected_version;
+        if (!Number.isInteger(version) || version < 1 || version > 2147483647)
+          throw new HttpError(409, 'Запись изменилась');
+        await rpc('pd_punishment_delete', {p_id:id,p_actor:user.login,p_version:version}, {errors:{
+          PT403:'Недостаточно прав',PT404:'Запись не найдена',PT409:'Запись изменилась'
+        }});
+        return send(res, 200, {ok:true});
+      }
       if (req.method === 'PATCH' && idMatch) {
         const id = idMatch[1];
         if (!UUID_RE.test(id)) throw new HttpError(400, 'Invalid record ID');

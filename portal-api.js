@@ -29,7 +29,7 @@ function httpsUrl(value,max,HttpError){
 }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,mirror_to_vk,version,created_at';
-const MINISTER_SLOTS=new Set(['leader_lspd','leader_sfpd','leader_lvpd','swat_commander']);
+const MINISTER_SLOTS=new Set(['leader_lspd','leader_sfpd','leader_lvpd','swat_commander','swat_deputy','swat_deputy_2','swat_director','fbi_hrt_director']);
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
 function personnelDate(value,HttpError){
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value.startsWith('0000-'))
@@ -268,8 +268,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   const user=await identity(req);
   const minister=user.role==='minister';
   const ministerAllowed=(req.method==='PUT'&&(
-    /^\/api\/portal\/admin\/(handbook\/[^/]+|binder-guides\/[^/]+|leadership\/[a-z_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity|homepage-panel\/binder)$/.test(path)
-  ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path));
+    /^\/api\/portal\/admin\/(handbook\/[^/]+|binder-guides\/[^/]+|leadership\/[a-z0-9_]+|chiefs\/(LSPD|SFPD|LVPD)\/activity|homepage-panel\/binder)$/.test(path)
+  ))||(req.method==='POST'&&/^\/api\/portal\/admin\/(leadership\/(avatar|forum-avatar)|homepage-panel\/image)$/.test(path))||
+    (['POST','PUT'].includes(req.method)&&/^\/api\/portal\/admin\/news(?:\/(?:image|categories))?$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
   if(path==='/api/portal/admin/site-versions'&&['POST','PUT','PATCH','DELETE'].includes(req.method)){
@@ -726,7 +727,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     if(result?.ok!==true)throw new HttpError(400,'Можно менять местами соседние карточки в одной линии');
     send(res,200,result);return true;
   }
-  const leadershipMatch=/^\/api\/portal\/admin\/leadership\/([a-z_]+)$/.exec(path);
+  const leadershipMatch=/^\/api\/portal\/admin\/leadership\/([a-z0-9_]+)$/.exec(path);
   if(req.method==='PUT'&&leadershipMatch){
     const slot=leadershipMatch[1];if(!SLOTS.has(slot))throw new HttpError(404,'Должность не найдена');
     const body=await bodyJson(req,3000);
