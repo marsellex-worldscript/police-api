@@ -467,6 +467,24 @@ test('personnel files enforce administrator access, validate promotion history a
   },{},database);
 });
 
+test('punishment deletion derives the actor from the verified session', async () => {
+  const path='/api/punishments/'+UID;
+  const data={expected_version:2,actor:'victim',department:'LVPD'};
+  await withApp(async base=>{
+    assert.equal((await api(base,path,'DELETE',data))[0],401);
+    assert.equal((await api(base,path,'DELETE',data,TOKEN))[0],403);
+  });
+  const database=fakeDatabase({role:'leader'});
+  await withApp(async base=>{
+    assert.equal((await api(base,path,'DELETE',{...data,expected_version:0},TOKEN))[0],409);
+    assert.equal((await api(base,path,'DELETE',data,TOKEN))[0],200);
+  },{},async (url,options)=>{
+    if(!url.endsWith('rpc/pd_punishment_delete'))return database(url,options);
+    assert.deepEqual(JSON.parse(options.body),{p_id:UID,p_actor:'tester',p_version:2});
+    return new Response(null,{status:204});
+  });
+});
+
 test('minister can edit allowed leadership slots and only the binder on the homepage', async () => {
   const root='/api/portal/admin/';
   const activity={date:new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Moscow'}).format(new Date()),ao:5};
@@ -483,23 +501,29 @@ test('minister can edit allowed leadership slots and only the binder on the home
       return [body];
     },
     saveHandbook:(_url,body)=>[{...body,slug:'ak'}],
-    saveActivity:body=>[body]
+    saveActivity:body=>[body],
+    saveNews:(_url,_options,body)=>[{...body,id:UID,version:1}]
   });
   await withApp(async base=>{
     assert.equal((await api(base,root+'handbook/ak','PUT',{title:'АК',body_html:'<p>Текст</p>',version:1},TOKEN))[0],200);
     assert.equal((await api(base,root+'leadership/responsible','PUT',item,TOKEN))[0],403);
-    for (const slot of ['curator_lspd','curator_sfpd','curator_lvpd','minister','swat_director','swat_deputy','fbi_hrt_director']) {
+    for (const slot of ['curator_lspd','curator_sfpd','curator_lvpd','minister']) {
       assert.equal((await api(base,root+'leadership/'+slot,'PUT',item,TOKEN))[0],403);
     }
     assert.equal((await api(base,root+'leadership/swat_commander','PUT',{...item,nickname:'Admin Officer'},TOKEN))[0],403);
-    assert.equal((await api(base,root+'leadership/swat_commander','PUT',item,TOKEN))[0],200);
+    for (const slot of ['swat_director','swat_commander','swat_deputy','swat_deputy_2','fbi_hrt_director']) {
+      assert.equal((await api(base,root+'leadership/'+slot,'PUT',item,TOKEN))[0],200);
+    }
     assert.equal((await api(base,root+'leadership/order','POST',{},TOKEN))[0],403);
     assert.equal((await api(base,root+'homepage-panel','PUT',{},TOKEN))[0],403);
     const button={type:'list',background_color:'#294564',links:[{label:'Тестовый биндер',url:'https://example.org/',background_color:'#294564'}]};
     assert.equal((await api(base,root+'homepage-panel/binder','PUT',{button,version:2,tile_titles:{registry:'Injected'}},TOKEN))[0],200);
     assert.equal((await api(base,root+'chiefs/SFPD/activity','PUT',activity,TOKEN))[0],403);
     assert.equal((await api(base,root+'chiefs/LSPD/activity','PUT',activity,TOKEN))[0],200);
-    assert.equal((await api(base,root+'news','POST',{},TOKEN))[0],403);
+    const post={id:UID,category:'Новости',title:'Тест',body:'Текст',image_url:'https://example.org/news.webp',mirror_to_vk:false};
+    assert.equal((await api(base,root+'news','POST',post,TOKEN))[0],201);
+    assert.equal((await api(base,root+'news','PUT',{...post,version:1},TOKEN))[0],200);
+    assert.equal((await api(base,root+'news','DELETE',{id:UID,version:1},TOKEN))[0],403);
   },{},database);
 });
 
