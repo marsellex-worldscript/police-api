@@ -136,11 +136,19 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(!member){
       const added=await supabase('POST','pd_quest_members?on_conflict=department,nickname,track&select=id', [{department:dept,nickname:u.nickname,track,balance:0}], {prefer:'resolution=ignore-duplicates,return=representation'});
    }
-   const qty=num(b.quantity??1,1,1000000);if(qty===null)throw new HttpError(400,'Неверное количество');
+   const currency=kind==='reward'&&['senior_14','leader_14'].includes(item_id);
+   const requestedQuantity=b.quantity??1;
+   const qty=num(currency&&requestedQuantity===1?100000:requestedQuantity,1,currency?1500000:1000000);if(qty===null)throw new HttpError(400,'Неверное количество');
    let points=0;
    if(kind==='reward'){
      if(x.cost===null||x.cost===undefined)throw new HttpError(400,'Стоимость варианта уточняется у администрации');
      points=Number(x.cost);
+     if(currency){
+       if(!Number.isInteger(qty)||qty<100000||qty%100000!==0)
+         throw new HttpError(400,'Выберите от 100 000 до 1 500 000 виртов с шагом 100 000');
+       points*=qty/100000;
+       if(points>Number(member?.balance??0))throw new HttpError(422,'Недостаточно баллов');
+     }
      if(points===0 && !x.requires_approval)throw new HttpError(400,'Нужно согласование');
    }else{
      const min=Number(x.points_min),max=Number(x.points_max),mode=x.calc_type;
@@ -174,7 +182,7 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(!canEdit(r.department,r.track))throw new HttpError(403,'Нельзя проверять заявки этого департамента');
    const b=await bodyJson(req,1000),action=textField(b.action,12);
    if(!['approved','rejected'].includes(action))throw new HttpError(400,'Выберите решение');
-   const result=await rpc('pd_quest_review_request',{p_id:id,p_action:action,p_reviewer:u.login,p_note:textField(b.note,500)});
+   const result=await rpc('pd_quest_review_request',{p_id:id,p_action:action,p_reviewer:u.login,p_note:textField(b.note,500)},{errors:{PT409:'Заявка уже обработана или удалена',PT422:'Не хватает баллов или отсутствует баланс сотрудника'}});
    return returnJSON(200,{item:result});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/members'){
@@ -227,7 +235,7 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    const delta=num(b.amount,-100000,100000),reason=textField(b.reason,500);
    if(!delta||!nick||(t!=='senior'&&!reason))throw new HttpError(400,t==='senior'?'Укажите изменение баллов':'Укажите изменение и причину');
    const result=await rpc('pd_quest_adjust_balance',{p_department:d,p_track:t,p_nickname:nick,p_amount:delta,
-     p_reviewer:u.login,p_reason:reason||'Ручная корректировка баллов'});
+     p_reviewer:u.login,p_reason:reason||'Ручная корректировка баллов'},{errors:{PT422:'Недостаточно баллов'}});
    return returnJSON(200,{item:result});
  }
  const tableMatch=/^\/api\/portal\/quests\/(catalog|rewards)\/([a-z0-9_-]{2,80})$/i.exec(path);
