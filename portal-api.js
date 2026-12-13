@@ -119,7 +119,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(!path.startsWith('/api/portal/'))return false;
   if (req.method === 'POST' && path === '/api/portal/admin/registrations/review') {
     const user=await identity(req);
-    if (!user.is_admin) throw new HttpError(403,'Недостаточно прав');
+    if (!user.is_admin && user.role!=='minister') throw new HttpError(403,'Недостаточно прав');
     const {id,decision}=await bodyJson(req,512);
     if (typeof id!=='string'||!UUID.test(id)||
         !['approved','rejected'].includes(decision))
