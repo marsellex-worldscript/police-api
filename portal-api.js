@@ -28,7 +28,7 @@ function httpsUrl(value,max,HttpError){
   return u.href;
 }
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,mirror_to_vk,version,created_at';
+const NEWS_COLUMNS = 'id,category,category_color,title,image_url,body,body_html,mirror_to_vk,version,created_at';
 const MINISTER_SLOTS=new Set(['leader_lspd','leader_sfpd','leader_lvpd','swat_commander','swat_deputy','swat_deputy_2','swat_director','fbi_hrt_director']);
 const HOME_TILES=new Set(['registry','exams','thefts','handbook','news','leadership','chiefs','employees','quests','bonuses']);
 function personnelDate(value,HttpError){
@@ -412,7 +412,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     send(res,200,{ok:true,image_url});return true;
   }
   if(path===newsPath&&['POST','PUT','DELETE'].includes(req.method)){
-    const input=await bodyJson(req,130000);
+    const input=await bodyJson(req,260000);
     const {id,version}=input;
     if(typeof id!=='string'||!UUID.test(id))throw new HttpError(400,'Неверный идентификатор новости');
 
@@ -430,12 +430,21 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
       send(res,200,{ok:true});return true;
     }
 
+    let bodyHtml=null;
+    if(input.body_html!=null){
+      if(typeof input.body_html!=='string'||Buffer.byteLength(input.body_html)>120000)
+        throw new HttpError(400,'Форматированный текст превышает допустимый размер');
+      bodyHtml=cleanHandbookHtml(input.body_html);
+      if(!bodyHtml||Buffer.byteLength(bodyHtml)>120000)
+        throw new HttpError(400,'Проверьте содержимое новости');
+    }
     const item={
       category:clean(input.category,32,HttpError),
       ...(input.category_color===undefined?{}:{category_color:newsColor(input.category_color,HttpError)}),
       title:clean(input.title,120,HttpError),
       image_url:httpsUrl(input.image_url,1500,HttpError),
       body:clean(input.body,20000,HttpError),
+      body_html:bodyHtml,
       mirror_to_vk:input.mirror_to_vk
     };
     if(!item.category||!item.title||!item.image_url||item.image_url.length>1500||!item.body||
