@@ -7,7 +7,7 @@ const DEPTS = new Set(['LSPD','SFPD','LVPD']);
 const TRACKS = new Set(['senior','leader','blacklist']);
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z0-9_\-]{2,80}$/i;
-const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,proof,note,display_nickname,updated_at';
+const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,sanctions,proof,note,display_nickname,updated_at';
 const ITEM = 'id,title,audience,points_min,points_max,calc_type,requirements,daily_limit,weekly_limit,active,sort_order';
 const REWARD = 'id,title,audience,cost,conditions,requires_approval,active,sort_order';
 const REQ = 'id,kind,department,track,nickname,requested_by,item_id,item_title,quantity,points,evidence_url,note,status,reviewed_by,review_note,created_at,reviewed_at';
@@ -26,6 +26,13 @@ const WORKSPACE_ERRORS = {
  PT400:'Проверьте данные операции',PT403:'Недостаточно прав',PT404:'Запись не найдена',
  PT409:'Запись уже обработана или требует сверки в реестре'
 };
+
+function encodeProof(entries,HttpError) {
+   if(!Array.isArray(entries)||entries.length>10||entries.some(entry=>!entry||typeof entry.label!=='string'||
+     !entry.label.trim()||entry.label.trim().length>80||typeof entry.url!=='string'||(entry.url.trim()&&!safeUrl(entry.url.trim()))))
+     throw new HttpError(400,'Проверьте текст и HTTPS-ссылки на наказания');
+   return JSON.stringify(entries.map(entry=>({label:entry.label.trim(),url:entry.url.trim()})));
+}
 
 export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}) {
  const path=url.pathname;
@@ -210,12 +217,13 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    return returnJSON(200,{item:result});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/members'){
-   const b=await bodyJson(req,3500),d=manage?textField(b.department,8):dept,t=manage?textField(b.track,10):b.track==='blacklist'?'blacklist':'senior';
+   const b=await bodyJson(req,20000),d=manage?textField(b.department,8):dept,t=manage?textField(b.track,10):b.track==='blacklist'?'blacklist':'senior';
    if(!DEPT_OK(d)||!TRACKS.has(t)||!(t==='blacklist'?canManageBlacklist(d):canEdit(d,t)))throw new HttpError(403,'Недоступно для этого департамента');
    const nickname=textField(b.nickname,80);if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
    const record={department:d,track:t,nickname,account_number:textField(b.account_number,30),warnings:textField(b.warnings,180),note:textField(b.note,500)};
    if(t==='blacklist'){
      if(!record.warnings)throw new HttpError(400,'Укажите причину добавления в чёрный список');
+     if(Object.hasOwn(b,'proof_entries'))record.proof=encodeProof(b.proof_entries,HttpError);
      record.blacklist_removed_at=null;
      record.updated_at=new Date().toISOString();
    }
@@ -247,13 +255,13 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
        if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
        record.display_nickname=nickname===member.nickname?null:nickname;
      }
-     if(Object.hasOwn(b,'proof_entries')){
-       const entries=b.proof_entries;
-       if(!Array.isArray(entries)||entries.length>10||entries.some(entry=>!entry||typeof entry.label!=='string'||
-         !entry.label.trim()||entry.label.trim().length>80||typeof entry.url!=='string'||(entry.url.trim()&&!safeUrl(entry.url.trim()))))
-         throw new HttpError(400,'Проверьте текст и HTTPS-ссылки на наказания');
-       record.proof=JSON.stringify(entries.map(entry=>({label:entry.label.trim(),url:entry.url.trim()})));
+     if(Object.hasOwn(b,'sanctions')){
+       if(!manage||member.track!=='leader')throw new HttpError(403,'Недостаточно прав');
+       const value=String(b.sanctions);
+       if(!/^[0-3]$/.test(value))throw new HttpError(400,'Укажите от 0 до 3 санкций');
+       record.sanctions=Number(value);
      }
+     if(Object.hasOwn(b,'proof_entries'))record.proof=encodeProof(b.proof_entries,HttpError);
      if(Object.hasOwn(b,'proof_links')){
        const links=String(b.proof_links??'').split(/[\n|]+/).map(x=>x.trim()).filter(Boolean);
        if(links.length>10||links.some(link=>!safeUrl(link)))throw new HttpError(400,'Добавьте до 10 HTTPS-ссылок');

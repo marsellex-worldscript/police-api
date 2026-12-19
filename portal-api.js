@@ -151,6 +151,20 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
+  if(req.method==='POST'&&path==='/api/portal/suggestions'){
+    const user=await identity(req);
+    if(!user.role)throw new HttpError(403,'Предложения доступны сотрудникам с ролью');
+    const input=await bodyJson(req,65000);
+    const title=typeof input.title==='string'?input.title.trim():'';
+    const html=typeof input.body_html==='string'?input.body_html:'';
+    if(title.length<3||title.length>150||Buffer.byteLength(html)>60000)
+      throw new HttpError(400,'Проверьте заголовок и текст предложения');
+    const body_html=cleanHandbookHtml(html);
+    if(!body_html.replace(/<[^>]*>/g,'').replace(/&nbsp;/g,' ').trim())
+      throw new HttpError(400,'Добавьте текст предложения');
+    await supabase('POST','pd_portal_suggestions',{author:user.login,title,body_html},{prefer:'return=minimal'});
+    send(res,201,{ok:true});return true;
+  }
   const profilePath='/api/portal/profile/';
   if(path.startsWith(profilePath)&&['POST','PUT'].includes(req.method)){
     const action=path.slice(profilePath.length);
@@ -181,6 +195,24 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
       send(res,200,{ok:true,avatar_url:profile.avatar_url});return true;
     }
 
+    if(req.method==='PUT'&&action==='details'){
+      const input=await bodyJson(req,6000);
+      const {account_number,department,bank_account,discord,forum_url,vk_url}=input;
+      if(typeof account_number!=='string'||!/^[1-9][0-9]{0,15}$/.test(account_number)||
+        !['LSPD','SFPD','LVPD'].includes(department)||
+        typeof bank_account!=='string'||!/^[0-9]{0,20}$/.test(bank_account)||
+        typeof discord!=='string'||discord.length>100)
+        throw new HttpError(400,'Проверьте номер аккаунта, департамент и реквизиты профиля');
+      const value={
+        account_number,profile_department:department,profile_bank_account:bank_account,discord:discord.trim(),
+        forum_url:forum_url?homepageUrl(forum_url,1500,HttpError):'',
+        vk_url:vk_url?profileVkUrl(vk_url,HttpError):''
+      };
+      await supabase('POST','pd_portal_user_links?on_conflict=login',
+        {login:user.login,...value,updated_by:user.login,updated_at:new Date().toISOString()},
+        {prefer:'resolution=merge-duplicates,return=minimal'});
+      send(res,200,{ok:true});return true;
+    }
     if(req.method==='PUT'&&action==='vk'){
       const {vk_url}=await bodyJson(req,512);
       const value=profileVkUrl(vk_url,HttpError);
@@ -191,14 +223,17 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     }
     if(req.method==='POST'&&action==='password'){
       limitLogin(req);
-      const {current_password}=await bodyJson(req,512);
+      const {current_password,new_password}=await bodyJson(req,2048);
       if(typeof current_password!=='string'||!current_password||Buffer.byteLength(current_password)>72)
         throw new HttpError(400,'Введите текущий пароль');
-      const replacement=randomBytes(24).toString('base64url');
+      if(new_password!==undefined&&(typeof new_password!=='string'||new_password.length<8||
+        Buffer.byteLength(new_password)>72||new_password.includes('\0')))
+        throw new HttpError(400,'Новый пароль должен быть от 8 символов и не длиннее 72 байт');
+      const replacement=new_password??randomBytes(24).toString('base64url');
       if(await rpc('pd_self_reset_password',{
         p_login:user.login,p_session_hash:sessionHash(),p_current:current_password,p_replacement:replacement
       })!==true)throw new HttpError(403,'Текущий пароль неверен или сессия истекла');
-      send(res,200,{ok:true,temporary_password:replacement});return true;
+      send(res,200,{ok:true,...(new_password===undefined?{temporary_password:replacement}:{})});return true;
     }
     if(req.method==='POST'&&action==='visit'){
       const {kind}=await bodyJson(req,256);
