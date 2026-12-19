@@ -18,7 +18,7 @@ const GLOBAL_ROLES = new Set(['developer','admin','minister',...SPECIAL_UNIT_ROL
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDEMPTION_TYPES = new Set(['none', 'payment', 'duty', 'conversation', 'demotion', 'other']);
 const SEARCH_RE = /^[\p{L}\p{N}_.\- ]{1,100}$/u;
-const EDITABLE = ['nickname','account_number','punishment_type','article','reason','evidence_url','redemption_type','redemption_proof_url','redemption_proof_label'];
+const EDITABLE = ['nickname','account_number','punishment_type','article','reason','evidence_url','report_url','redemption_type','redemption_proof_url','redemption_proof_label'];
 const PUNISHMENT_TYPES = new Set(['Выговор','Наряд','Понижение','Беседа']);
 
 class HttpError extends Error {
@@ -106,7 +106,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
 
   function validateFields(input, create) {
     const out = {};
-    const maxLengths = { nickname: 100, account_number: 64, punishment_type: 120, article: 100, reason: 2000, evidence_url: 2000, issued_by: 100, redemption_type: 32, redemption_proof_url: 2000, redemption_proof_label: 100 };
+    const maxLengths = { nickname: 100, account_number: 64, punishment_type: 120, article: 100, reason: 2000, evidence_url: 2000, report_url: 2000, issued_by: 100, redemption_type: 32, redemption_proof_url: 2000, redemption_proof_label: 100 };
     for (const key of EDITABLE) {
       if (!create && !Object.hasOwn(input, key)) continue;
       const mandatory = ['nickname','account_number','punishment_type'].includes(key);
@@ -116,7 +116,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (key === 'redemption_proof_label' && out[key] === '') out[key] = null;
     }
     if (Object.hasOwn(out, 'punishment_type') && !PUNISHMENT_TYPES.has(out.punishment_type)) throw new HttpError(400, 'Invalid punishment type');
-    for (const field of ['evidence_url', 'redemption_proof_url']) {
+    for (const field of ['evidence_url', 'report_url', 'redemption_proof_url']) {
       if (!out[field]) continue;
       let value;
       try { value = new URL(out[field]); } catch { throw new HttpError(400, 'Link must be an HTTPS URL'); }
@@ -229,7 +229,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true, portal_version_updates: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
