@@ -4,6 +4,7 @@ import { createStaffProfileLookup } from './staff-profiles.js';
 import { fetchForumAvatar } from './forum-avatar.js';
 import { handleExamRequest } from './exams-api.js';
 import { handlePortalRequest } from './portal-api.js';
+import { forumComplaints } from './forum-complaints.js';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
@@ -37,6 +38,7 @@ function requiredEnv(env) {
 export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
   const allowedOrigins = new Set([...SITE_ORIGINS, ...(env.ALLOWED_ORIGINS || DEFAULT_ORIGINS.join(',')).split(',').map(x => x.trim()).filter(Boolean)]);
   const attempts = new Map();
+  const loadForumComplaints = forumComplaints(fetchImpl);
   const theftLeaderboard = createTheftLeaderboard({fetchImpl,lookupProfiles:createStaffProfileLookup({supabase,supabaseUrl:env.SUPABASE_URL?.replace(/\/$/,'')})});
 
   async function supabase(method, path, body, opts = {}) {
@@ -219,11 +221,11 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       if (req.method === 'OPTIONS') return send(res, 204, {});
       const url = new URL(req.url, 'http://localhost');
-      if (await handlePortalRequest({ req, res, url, supabase, identity, rpc, bodyJson, send, HttpError, tokenFrom, limitLogin, storageUpload, theftLeaderboard, fetchImpl, forumAvatar: value => fetchForumAvatar(value,{fetchImpl}) })) return;
+      if (await handlePortalRequest({ req, res, url, supabase, identity, rpc, bodyJson, send, HttpError, tokenFrom, limitLogin, storageUpload, theftLeaderboard, loadForumComplaints, fetchImpl, forumAvatar: value => fetchForumAvatar(value,{fetchImpl}) })) return;
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true, portal_version_updates: true, quest_exchange_options: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true, portal_version_updates: true, quest_exchange_options: true, staff_complaints: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {

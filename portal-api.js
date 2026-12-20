@@ -114,7 +114,7 @@ function sumAo(rows,from,to){
   return records.length?records.reduce((sum,x)=>sum+Number(x.ao||0),0):null;
 }
 
-export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,forumAvatar,fetchImpl }){
+export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bodyJson,send,HttpError,tokenFrom,limitLogin,storageUpload,theftLeaderboard,loadForumComplaints,forumAvatar,fetchImpl }){
   const path=url.pathname;
   if(!path.startsWith('/api/portal/'))return false;
   if (req.method === 'POST' && path === '/api/portal/admin/registrations/review') {
@@ -308,6 +308,12 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     (['POST','PUT'].includes(req.method)&&/^\/api\/portal\/admin\/news(?:\/(?:image|categories))?$/.test(path));
   if(!['admin','developer'].includes(user.role)&&!(minister&&ministerAllowed))
     throw new HttpError(403,'Недостаточно прав');
+  if(req.method==='GET'&&path==='/api/portal/admin/staff-complaints'){
+    const departments=await loadForumComplaints();
+    if(departments.every(department=>department.unavailable))
+      throw new HttpError(503,'Форум временно недоступен. Повторите загрузку позже.');
+    send(res,200,{ok:true,departments});return true;
+  }
   if(path==='/api/portal/admin/site-versions'&&['POST','PUT','PATCH','DELETE'].includes(req.method)){
     const input=await bodyJson(req,26000)||{};
     const {id,version,status}=input;

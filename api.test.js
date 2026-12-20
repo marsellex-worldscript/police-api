@@ -733,3 +733,40 @@ test('only developers can grant administrator, minister and developer roles',asy
     assert.deepEqual(writes,allowed);
   }
 });
+
+test('staff complaints require admin access and use forum creation time and lock state', async () => {
+  const route = '/api/portal/admin/staff-complaints';
+  for (const role of ['leader','minister','developer']) {
+    let forumRequests = 0;
+    const database = fakeDatabase({role});
+    const fetchImpl = async (url, options) => {
+      if (!url.startsWith('https://forum.gta-samp.ru/')) return database(url, options);
+      forumRequests++;
+      const canonical = url.split('&')[0];
+      return new Response(`
+        <link rel="canonical" href="${canonical}">
+        <div data-tableID="topics">
+          <div data-rowid="123" data-controller="forums.front.forum.topicRow">
+            <div class="ipsDataItem_main">
+              <h4 class="ipsDataItem_title"><i class="fa-lock"></i><span class="ipsType_break"><a href="/index.php?/topic/123-test/">Жалоба №7</a></span></h4>
+              <div class="ipsDataItem_meta"><time datetime="2026-12-01T15:00:00Z"></time></div>
+            </div>
+            <ul class="ipsDataItem_lastPoster"><li><a class="ipsType_break">Officer Name</a><time datetime="2026-12-02T11:00:00Z"></time></li></ul>
+          </div>
+        </div>`);
+    };
+    await withApp(async base => {
+      assert.equal((await api(base,route))[0],401);
+      const [status,data] = await api(base,route,'GET',undefined,TOKEN);
+      assert.equal(status,role === 'developer' ? 200 : 403);
+      if (role !== 'developer') return;
+      assert.deepEqual(data.departments.map(section => section.department),['LSPD','SFPD','LVPD']);
+      assert.deepEqual(data.departments[0].items[0],{
+        id:'123',title:'Жалоба №7',url:'https://forum.gta-samp.ru/index.php?/topic/123-test/',
+        submitted_at:'2026-12-01T15:00:00.000Z',closed:true,last_reply_by:'Officer Name'
+      });
+      assert.equal((await api(base,route,'GET',undefined,TOKEN))[0],200);
+    },{},fetchImpl);
+    assert.equal(forumRequests,role === 'developer' ? 3 : 0);
+  }
+});
