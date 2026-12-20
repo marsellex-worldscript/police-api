@@ -137,21 +137,15 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     return match[1].toLowerCase();
   }
   async function identity(req) {
-    // The shared WS session may last 30 days. This website only accepts tokens
-    // created during the previous 24 hours, without changing other WS clients.
     const sessionToken = tokenFrom(req);
     const tokenHash = createHash('sha256').update(sessionToken).digest('hex');
-    // Fetch both checks concurrently to avoid adding another network round-trip.
-    const [sessions, state] = await Promise.all([
-      supabase('GET', `ws_sessions?${new URLSearchParams({select:'created_at',token_hash:`eq.${tokenHash}`,limit:'1'})}`),
-      rpc('ws_admin_access_state', { p_ws_session_token: sessionToken })
-    ]);
-    const createdAt = sessions?.[0]?.created_at && Date.parse(sessions[0].created_at);
-    if (!Number.isFinite(createdAt) || createdAt > Date.now() + 60000 || Date.now() - createdAt >= 24 * 60 * 60 * 1000 ||
-        !state || Number(state.ok) !== 1 || typeof state.login !== 'string') {
+    const session = await rpc('pd_site_session_check', {p_hash:tokenHash});
+    if (!session?.login) throw new HttpError(401, 'Session expired');
+    const state = await rpc('ws_admin_access_state', {p_ws_session_token:sessionToken});
+    if (Number(state?.ok) !== 1 || state.login?.trim().toLowerCase() !== session.login) {
       throw new HttpError(401, 'Session expired');
     }
-    const login = state.login.trim().toLowerCase();
+    const login = session.login;
     const r = await supabase('GET', `pd_ws_roles?${new URLSearchParams({select:'role,department,roles',login:`eq.${login}`,limit:'1'})}`);
     const role = r?.[0]?.role || null;
     const dept = r?.[0]?.department || null;
@@ -263,11 +257,11 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         if (!LOGIN_RE.test(login) || typeof password!=='string' || password.length<1 || password.length>128) {
           throw new HttpError(401,'Invalid login or password');
         }
-        const result=await rpc('ws_profile_login',{p_login:login,p_password:password});
+        const result=await rpc('pd_portal_login',{p_login:login,p_password:password});
         if (!result || Number(result.ok)!==1 || !/^[a-f0-9]{64}$/i.test(result.session_token||'')) {
-          throw new HttpError(401,'Invalid login or password');
+          throw new HttpError(result?.status || 401,result?.error || 'Invalid login or password');
         }
-        return send(res,200,{ok:true,session_token:result.session_token,expires_at:new Date(Date.now()+24*60*60*1000).toISOString()});
+        return send(res,200,result);
       }
       if (req.method === 'GET' && url.pathname === '/api/auth/me') {
         const user=await identity(req);

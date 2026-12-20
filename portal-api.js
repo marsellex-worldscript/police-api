@@ -149,7 +149,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     await collectChiefManual({req,res,rpc,bodyJson,send,HttpError});return true;
   }
   if(await handleBonusRequest({req,res,url,identity,rpc,supabase,bodyJson,send,HttpError,storageUpload}))return true;
-  if(await handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}))return true;
+  if(await handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError,storageUpload}))return true;
   if(await handleQuestsRequest({req,res,url,supabase,identity,rpc,bodyJson,send,HttpError}))return true;
   if(req.method==='POST'&&path==='/api/portal/suggestions'){
     const user=await identity(req);
@@ -487,7 +487,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     let rows;
     if(create){
       query.set('on_conflict','id');
-      rows=await supabase('POST','pd_news_posts?'+query,{...item,id},
+      rows=await supabase('POST','pd_news_posts?'+query,{...item,id,published_by:user.login},
         {prefer:'return=representation,resolution=ignore-duplicates'});
       if(!rows.length)throw new HttpError(409,'Новость уже опубликована. Обновите список.');
     }else{
@@ -737,6 +737,15 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const ext=png?'png':'jpg';const filename=`leadership/${slot}-${randomBytes(12).toString('hex')}.${ext}`;
     const avatar_url=await storageUpload(filename,bytes,mime);
     send(res,200,{ok:true,avatar_url});return true;
+  }
+  const archiveMatch=/^\/api\/portal\/admin\/users\/([a-z0-9_.-]{3,32})\/archive$/i.exec(path);
+  if(req.method==='PUT'&&archiveMatch){
+    const body=await bodyJson(req,512);
+    if(typeof body?.archived!=='boolean')throw new HttpError(400,'Укажите статус профиля');
+    const result=await rpc('pd_manage_profile_archive',{
+      p_actor:user.login,p_target:archiveMatch[1].toLowerCase(),p_archived:body.archived
+    },{errors:{PT403:'Недостаточно прав',PT404:'Профиль не найден'}});
+    send(res,200,result);return true;
   }
   const passwordMatch=/^\/api\/portal\/admin\/users\/([a-z0-9_.-]{3,32})\/password$/i.exec(path);
   if(req.method==='POST'&&passwordMatch){

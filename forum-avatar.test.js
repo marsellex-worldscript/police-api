@@ -36,7 +36,7 @@ async function withApp(role,run){
   if(url.startsWith('https://forum.gta-samp.ru'))return new Response(url.includes('/uploads/')?png:html);
   if(url.includes('/storage/v1/object/')){assert.equal(options.headers['Content-Type'],'image/jpeg');assert(options.body.length<=300*1024);return new Response('{}');}
   let body;const path=new URL(url).pathname.replace('/rest/v1/','');
-  if(path==='ws_sessions')body=[{created_at:new Date().toISOString()}];
+  if(path==='rpc/pd_site_session_check')body={login:'admin_test'};
   else if(path==='rpc/ws_admin_access_state')body={ok:1,login:'admin_test',nickname:'Admin_Test'};
   else if(path==='pd_ws_roles')body=[{role,department:'LSPD'}];
   else if(path==='rpc/pd_minister_locked_slots')body={slots:['minister'],protected_name:false};
