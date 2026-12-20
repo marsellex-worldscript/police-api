@@ -9,7 +9,12 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z0-9_\-]{2,80}$/i;
 const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,sanctions,proof,note,display_nickname,updated_at';
 const ITEM = 'id,title,audience,points_min,points_max,calc_type,requirements,daily_limit,weekly_limit,active,sort_order';
-const REWARD = 'id,title,audience,cost,conditions,requires_approval,active,sort_order';
+const REWARD = 'id,title,audience,cost,cost_label,conditions,requires_approval,active,sort_order';
+const EXCHANGE_OPTIONS = {
+ leader_15: [[1,'1 срок'],[2,'2 срока']],
+ leader_22: [[50000,'50 000 патронов'],[100000,'100 000 патронов']]
+};
+const memberName = value => String(value??'').trim().toLowerCase().replace(/[\s_]+/g,' ');
 const REQ = 'id,kind,department,track,nickname,requested_by,item_id,item_title,quantity,points,evidence_url,note,status,reviewed_by,review_note,created_at,reviewed_at';
 const DEPT_OK = d => DEPTS.has(d);
 const scope = u => ['developer','admin','minister'].includes(u.role) ? 'all' : u.role === 'leader' && DEPT_OK(u.department) ? 'leader' : 'self';
@@ -47,7 +52,8 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
  const returnJSON=(code,value)=>{send(res,code,{ok:true,...value});return true;};
  const getMember=async (d,t,n)=>{
    const rows=await supabase('GET',`pd_quest_members?${qstr({select:COLS,department:`eq.${d}`,track:`eq.${t}`,limit:'300'})}`);
-   return rows?.find(x=>String(x.nickname).toLowerCase()===String(n).toLowerCase())||null;
+   const matches=rows?.filter(x=>memberName(x.nickname)===memberName(n))||[];
+   return matches.length===1?matches[0]:null;
  };
  const canWork=()=>!!dept && (u.role==='senior'||u.role==='leader');
  if(req.method==='GET'&&path==='/api/portal/quests/bootstrap'){
@@ -164,22 +170,32 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    const x=rows?.[0];if(!x)throw new HttpError(404,'Пункт не найден');
    if(x.audience!=='all'&&x.audience!==track)throw new HttpError(403,'Недоступно для вашего ранга');
    const member=await getMember(dept,track,u.nickname);
+   if(!member&&kind==='reward')throw new HttpError(422,'Проверьте запись сотрудника в составе департамента');
    if(!member){
-      const added=await supabase('POST','pd_quest_members?on_conflict=department,nickname,track&select=id', [{department:dept,nickname:u.nickname,track,balance:0}], {prefer:'resolution=ignore-duplicates,return=representation'});
+      await supabase('POST','pd_quest_members?on_conflict=department,nickname,track&select=id', [{department:dept,nickname:u.nickname,track,balance:0}], {prefer:'resolution=ignore-duplicates,return=representation'});
    }
    const currency=kind==='reward'&&['senior_14','leader_14'].includes(item_id);
    const requestedQuantity=b.quantity??1;
    const qty=num(currency&&requestedQuantity===1?100000:requestedQuantity,1,currency?1500000:1000000);if(qty===null)throw new HttpError(400,'Неверное количество');
    let points=0;
    if(kind==='reward'){
-     if(x.cost===null||x.cost===undefined)throw new HttpError(400,'Стоимость варианта уточняется у администрации');
-     points=Number(x.cost);
+     const options=Object.hasOwn(EXCHANGE_OPTIONS,item_id)?EXCHANGE_OPTIONS[item_id]:null;
+     const option=options?.findIndex(([quantity])=>quantity===qty);
+     if(options){
+       const price=/^\s*(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)\s*$/.exec(x.cost_label||'');
+       if(option===-1||!price)throw new HttpError(400,'Выберите доступный вариант обмена');
+       points=Number(price[option+1].replace(',','.'));
+     }else{
+       if(x.cost==null)throw new HttpError(400,'Стоимость варианта уточняется у администрации');
+       points=Number(x.cost);
+     }
      if(currency){
        if(!Number.isInteger(qty)||qty<100000||qty%100000!==0)
          throw new HttpError(400,'Выберите от 100 000 до 1 500 000 виртов с шагом 100 000');
        points*=qty/100000;
-       if(points>Number(member?.balance??0))throw new HttpError(422,'Недостаточно баллов');
      }
+     points=Math.round(points*100)/100;
+     if(points>Number(member.balance))throw new HttpError(422,'Недостаточно баллов');
      if(points===0 && !x.requires_approval)throw new HttpError(400,'Нужно согласование');
    }else{
      const min=Number(x.points_min),max=Number(x.points_max),mode=x.calc_type;
@@ -202,7 +218,11 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    }
    const evidence=textField(b.evidence_url,850);
    if(kind==='quest'&&!safeUrl(evidence))throw new HttpError(400,'Добавьте HTTPS-ссылку на доказательства');
-   const record={kind,department:dept,track,nickname:u.nickname,requested_by:u.login,item_id,item_title:x.title,quantity:qty,points,evidence_url:evidence,note:textField(b.note,800),status:'pending'};
+   const optionLabel=kind==='reward'&&Object.hasOwn(EXCHANGE_OPTIONS,item_id)
+     ?EXCHANGE_OPTIONS[item_id].find(([quantity])=>quantity===qty)?.[1]:null;
+   const record={kind,department:dept,track,nickname:member?.nickname||u.nickname,requested_by:u.login,item_id,
+     ...(member?{member_id:member.id}:{}),item_title:optionLabel?x.title+' · '+optionLabel:x.title,
+     quantity:qty,points,evidence_url:evidence,note:textField(b.note,800),status:'pending'};
    const rowsAdded=await supabase('POST','pd_quest_requests?select=id,status,created_at',[record],{prefer:'return=representation'});
    return returnJSON(201,{item:rowsAdded?.[0]});
  }
@@ -213,7 +233,7 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    if(!canEdit(r.department,r.track))throw new HttpError(403,'Нельзя проверять заявки этого департамента');
    const b=await bodyJson(req,1000),action=textField(b.action,12);
    if(!['approved','rejected'].includes(action))throw new HttpError(400,'Выберите решение');
-   const result=await rpc('pd_quest_review_request',{p_id:id,p_action:action,p_reviewer:u.login,p_note:textField(b.note,500)},{errors:{PT409:'Заявка уже обработана или удалена',PT422:'Не хватает баллов или отсутствует баланс сотрудника'}});
+   const result=await rpc('pd_quest_review_request',{p_id:id,p_action:action,p_reviewer:u.login,p_note:textField(b.note,500)},{errors:{PT409:'Заявка уже обработана или удалена',PT404:'Запись сотрудника в составе не найдена',PT422:'Недостаточно баллов для одобрения',PT424:'Найдено несколько записей сотрудника в составе'}});
    return returnJSON(200,{item:result});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/members'){
