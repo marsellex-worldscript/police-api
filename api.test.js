@@ -15,10 +15,10 @@ function fakeDatabase({role = 'senior', move, saveChief, saveHandbook, saveBinde
     const path = u.pathname.replace('/rest/v1/', '');
     const body = options.body ? JSON.parse(options.body) : null;
     let code = 200, response;
-    if (path === 'rpc/ws_profile_login') response = { ok: 1, session_token: TOKEN, login: 'tester', nickname: 'Tester', department: 'LSPD' };
+    if (path === 'rpc/pd_portal_login') response = {ok:true,session_token:TOKEN,expires_at:new Date(Date.now()+259200000).toISOString()};
     else if (path === 'rpc/ws_admin_access_state') response = { ok: 1, login: 'tester', nickname: 'Tester', department: 'LSPD' };
     else if (path === 'rpc/ws_profile_logout') response = { ok: 1 };
-    else if (path === 'ws_sessions') response = [{ created_at: new Date().toISOString() }];
+    else if (path === 'rpc/pd_site_session_check') response = {login:'tester'};
     else if (path === 'pd_ws_roles') response = [{ role, department: 'LSPD' }];
     else if (path === 'rpc/pd_ws_change_role' && changeRole) response = changeRole(body);
     else if (path === 'rpc/pd_minister_locked_slots' && lockedSlots) response = lockedSlots(body);

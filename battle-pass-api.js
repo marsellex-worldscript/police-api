@@ -1,6 +1,8 @@
+import {uploadPortalImage} from './portal-image.js';
 const root='/api/portal/battle-pass/';
-const writeActions=new Set(['submit','reroll','premium','claim','open','choose','review']);
+const writeActions=new Set(['submit','reroll','claim','open','choose','review']);
 const catalogActions=new Set(['create-task','update-task','delete-task','toggle-task']);
+const prizeActions=new Set(['prizes','save-reward','save-case','prize-image']);
 const adminActions=new Set(['task-window','adjust-xp']);
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const numberId=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
@@ -27,11 +29,67 @@ function readWindow(input,startKey,endKey,HttpError){
   return window;
 }
 
-export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError}){
+function prizeAppearance(input,HttpError){
+  const title=typeof input.title==='string'?input.title.trim():'';
+  const text_color=input.text_color;
+  const image_url=input.image_url||null;
+  if(!title||title.length>120||!/^#[a-f0-9]{6}$/i.test(text_color))
+    throw new HttpError(400,'Проверьте название и цвет приза');
+  if(image_url!==null){
+    try{
+      if(typeof image_url!=='string'||image_url.length>1500)throw Error();
+      const address=new URL(image_url);
+      if(address.protocol!=='https:'||address.username||address.password)throw Error();
+    }catch{throw new HttpError(400,'Нужна HTTPS-ссылка на картинку');}
+  }
+  return {title,text_color,image_url};
+}
+
+function prizeData(action,input,HttpError){
+  if(action==='prizes')return {};
+  const data=prizeAppearance(input,HttpError);
+  if(typeof input.enabled!=='boolean')throw new HttpError(400,'Выберите статус');
+  data.enabled=input.enabled;
+  if(action==='save-reward'){
+    const {level,coins}=input;
+    if(!numberId(level)||level>100||!Number.isInteger(coins)||coins<0||coins>1_000_000)
+      throw new HttpError(400,'Проверьте уровень и количество монет');
+    return {...data,level,coins};
+  }
+  const {id,cost,milestone,drops}=input;
+  if((id!==null&&!numberId(id))||!numberId(cost)||cost>1_000_000||typeof milestone!=='boolean'||
+    !Array.isArray(drops)||drops.length>30||(id===null&&!drops.length))
+    throw new HttpError(400,'Проверьте стоимость и список призов кейса');
+  return {...data,id,cost,milestone,drops:drops.map(drop=>{
+    if(!drop||!['coins','xp','item'].includes(drop.kind)||!numberId(drop.weight)||drop.weight>100||
+      (drop.kind!=='item'&&(!numberId(drop.amount)||drop.amount>100_000)))
+      throw new HttpError(400,'Проверьте тип, вес и сумму приза');
+    return {...prizeAppearance(drop,HttpError),kind:drop.kind,weight:drop.weight,
+      amount:drop.kind==='item'?0:drop.amount};
+  })};
+}
+
+export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,HttpError,storageUpload}){
   if(!url.pathname.startsWith(root))return false;
   const action=url.pathname.slice(root.length);
-  if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||adminActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
+  if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||adminActions.has(action)||prizeActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
   const user=await identity(req);
+  if(prizeActions.has(action)){
+    if(!user.is_admin)throw new HttpError(403,'Недостаточно прав');
+    res.setHeader('Cache-Control','no-store, private');
+    if(action==='prize-image'){
+      const image=await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'battle-pass',size:{width:960,height:700}});
+      send(res,200,{ok:true,...image});
+    }else{
+      const input=await bodyJson(req,65_000);
+      if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'Проверьте данные операции');
+      const result=await rpc('pd_bp_edit_prizes',{
+        p_actor:user.login,p_action:action==='prizes'?'read':action,p_data:prizeData(action,input,HttpError)
+      },{errors:{...errors,PT409:action==='save-case'?'Кейс назначен за уровни, уже есть у игроков или сезон завершён.':'Нет активного сезона'}});
+      send(res,200,result);
+    }
+    return true;
+  }
   if(action==='heartbeat'){
     const result=await rpc('pd_battle_pass_heartbeat',{p_login:user.login});
     res.setHeader('Cache-Control','no-store, private');

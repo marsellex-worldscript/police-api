@@ -10,7 +10,7 @@ async function withApp(role,run){
   const url=new URL(input),path=url.pathname.replace('/rest/v1/','');
   calls.push({path,query:url.searchParams,body:options.body?JSON.parse(options.body):null});
   let body;
-  if(path==='ws_sessions')body=[{created_at:new Date().toISOString()}];
+  if(path==='rpc/pd_site_session_check')body={login:'trusted'};
   else if(path==='rpc/ws_admin_access_state')body={ok:1,login:'trusted',nickname:'Chief_Name'};
   else if(path==='pd_ws_roles')body=[{role,department:'LSPD'}];
   else if(path==='pd_quest_leader_frozen'||path==='pd_quest_legacy_history')body=[];
