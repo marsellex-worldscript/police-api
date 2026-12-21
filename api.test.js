@@ -770,3 +770,27 @@ test('staff complaints require admin access and use forum creation time and lock
     assert.equal(forumRequests,role === 'developer' ? 3 : 0);
   }
 });
+
+test('suggestions retain embedded WebP images in private content only', async () => {
+  const webp = await sharp({create:{width:2,height:2,channels:3,background:'#123456'}}).webp().toBuffer();
+  const picture = 'data:image/webp;base64,' + webp.toString('base64');
+  const body = {
+    title:'Предложение',
+    body_html:`<p>Описание <img src="${picture}" onerror="alert(1)"><img src="data:image/svg+xml;base64,AAAA"></p>`
+  };
+  let saved;
+  const database = fakeDatabase();
+  await withApp(async base => {
+    const route = '/api/portal/suggestions';
+    assert.equal((await api(base,route,'POST',body))[0],401);
+    assert.equal((await api(base,route,'POST',body,TOKEN))[0],201);
+    assert.ok(saved.body_html.includes(picture));
+    assert.doesNotMatch(saved.body_html, /onerror|data:image\/svg/);
+  },{},(url,options)=>{
+    if (url.endsWith('/pd_portal_suggestions')) {
+      saved = JSON.parse(options.body);
+      return new Response(null,{status:201});
+    }
+    return database(url,options);
+  });
+});

@@ -9,7 +9,7 @@ const align = /^(?:left|right|center|justify|start|end)$/i;
 export const handbookSlug = /^[a-z0-9][a-z0-9-]{0,49}$/;
 export const handbookBodyLimit = 600000;
 
-export function cleanHandbookHtml(html) {
+export function cleanHandbookHtml(html, { inlineImages = false } = {}) {
   return sanitizeHtml(html, {
     allowedTags: [
       'p','br','hr','div','span','h2','h3','h4','h5','h6','strong','b','em','i','u','s','strike','del',
@@ -34,6 +34,7 @@ export function cleanHandbookHtml(html) {
     },
     allowedClasses: {img: ['handbook-emoji'], details: ['handbook-chapter'], p: ['handbook-edit-note'], span: ['handbook-tab']},
     allowedSchemes: ['https'],
+    allowedSchemesByTag: inlineImages ? {img: ['https','data']} : {},
     allowProtocolRelative: false,
     allowedIframeHostnames: ['www.youtube.com','www.youtube-nocookie.com'],
     allowIframeRelativeUrls: false,
@@ -60,7 +61,16 @@ export function cleanHandbookHtml(html) {
     }},
     transformTags: {
       a: (tagName, attribs) => ({tagName, attribs: {...attribs, rel: 'noopener noreferrer'}}),
-      img: (tagName, attribs) => ({tagName, attribs: {...attribs, loading: 'lazy', referrerpolicy: 'no-referrer'}}),
+      img: (tagName, attribs) => {
+        const output = {...attribs, loading: 'lazy', referrerpolicy: 'no-referrer'};
+        if (inlineImages && /^data:/i.test(output.src || '')) {
+          const encoded = /^data:image\/webp;base64,([A-Za-z0-9+/]+={0,2})$/.exec(output.src)?.[1];
+          const bytes = encoded && Buffer.from(encoded,'base64');
+          if (!bytes || bytes.length > 40_000 || bytes.toString('ascii',0,4) !== 'RIFF' ||
+              bytes.toString('ascii',8,12) !== 'WEBP') delete output.src;
+        }
+        return {tagName, attribs:output};
+      },
       iframe: (tagName, attribs) => ({
         tagName,
         attribs: {
@@ -69,6 +79,6 @@ export function cleanHandbookHtml(html) {
         }
       })
     },
-    exclusiveFilter: frame => frame.tag === 'iframe' && !frame.attribs.src
+    exclusiveFilter: frame => (frame.tag === 'iframe' || (inlineImages && frame.tag === 'img')) && !frame.attribs.src
   }).trim();
 }

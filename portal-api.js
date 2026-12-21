@@ -159,7 +159,9 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     const html=typeof input.body_html==='string'?input.body_html:'';
     if(title.length<3||title.length>150||Buffer.byteLength(html)>60000)
       throw new HttpError(400,'Проверьте заголовок и текст предложения');
-    const body_html=cleanHandbookHtml(html);
+    const body_html=cleanHandbookHtml(html,{inlineImages:true});
+    if(Buffer.byteLength(body_html)>60000)
+      throw new HttpError(400,'Текст с изображениями превышает допустимый размер. Уберите лишние изображения.');
     if(!body_html.replace(/<[^>]*>/g,'').replace(/&nbsp;/g,' ').trim())
       throw new HttpError(400,'Добавьте текст предложения');
     await supabase('POST','pd_portal_suggestions',{author:user.login,title,body_html},{prefer:'return=minimal'});
