@@ -44,10 +44,13 @@ export function readAccused(html, id) {
   post.find('p,div,li').each((_, el)=>$(el).append('\n'));
   const lines = post.text().split(/\n/).map(line=>line.trim()).filter(Boolean);
   const nickname = /^[\p{L}\p{N}][\p{L}\p{N}.'’\-]*(?:[\s_]+[\p{L}\p{N}][\p{L}\p{N}.'’\-]*){1,3}$/u;
-  const accused = lines.findIndex(line=>/^\s*(?:3[).:\-]\s*)?(?:[\p{L}]+\s+)?ник(?:нейм)?\s+(?:нарушител[яей]|лидера(?:\s*\/\s*министра)?|сотрудника|обвиняемого)\s*[:：—-]/iu.test(line));
-  const fromLabel = accused < 0 ? null : lines[accused].split(/[:：]/,2)[1]?.trim() || lines[accused].replace(/^.*?\s[—-]\s*/,'').trim();
-  if (fromLabel && nickname.test(fromLabel)) return fromLabel;
-  if (accused >= 0 && !fromLabel && nickname.test(lines[accused+1] || '')) return lines[accused+1];
+  const label = /^\s*(?:3[).:\-]\s*)?(?:[\p{L}]+\s+)?ник(?:нейм)?\s+(?:нарушител[яей]|лидера(?:\s*\/\s*министра)?|сотрудника(?:\s+полиции)?|обвиняемого)\s*(?:\([^)]{0,80}\)\s*)?[:：—-]\s*/iu;
+  const accused = lines.findIndex(line=>label.test(line));
+  if (accused>=0) {
+    const name=lines[accused].replace(label,'') || lines[accused+1] || '';
+    if (nickname.test(name) || /^[\p{L}\p{N}][\p{L}\p{N}.'’\-]{1,39}$/u.test(name)) return name;
+    return null;
+  }
   if (/^\d{3,16}$/.test(lines[1] || '') && /^\d{3,16}$/.test(lines[3] || '') && nickname.test(lines[0]) && nickname.test(lines[2])) return lines[2];
   const plainPairs = lines.slice(0,2).map(line=>/^(.+?)\s+(\d{3,16})$/.exec(line));
   if (plainPairs.length === 2 && plainPairs.every(pair=>pair && nickname.test(pair[1]))) return plainPairs[1][1];

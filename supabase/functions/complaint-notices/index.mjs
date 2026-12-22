@@ -13,7 +13,8 @@ async function rpc(name,args={}) {
     const error=await response.json().catch(()=>null);
     throw Error(name+' '+response.status+' '+(error?.code||''));
   }
-  return response.json();
+  const content=await response.text();
+  return content ? JSON.parse(content) : null;
 }
 
 async function deliverVk() {
@@ -43,7 +44,6 @@ Deno.serve(async request=>{
   try {
     const bounds=await rpc('pd_complaint_poll_begin',{p_key:key});
     if (!bounds?.from) return new Response(null,{status:401});
-    const dispatch=deliverVk().catch(()=>null);
     let result;
     try {
       const from=Date.parse(bounds.from);
@@ -52,10 +52,10 @@ Deno.serve(async request=>{
       result=await rpc('pd_complaint_poll_finish',{p_from:bounds.from,p_until:bounds.until,p_topics:rows});
     } catch (error) {
       console.error('Complaint poll failed:',error.message);
-      await dispatch;
+      await deliverVk().catch(()=>null);
       return Response.json({ok:false,reason:'poll_failed'},{status:503});
     }
-    return Response.json({ok:true,...result,vk_jobs:await dispatch});
+    return Response.json({ok:true,...result,vk_jobs:await deliverVk().catch(()=>null)});
   } catch (error) {
     console.error('Complaint worker failed:',error.message);
     return Response.json({ok:false},{status:503});
