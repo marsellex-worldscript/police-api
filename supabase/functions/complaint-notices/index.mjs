@@ -1,4 +1,5 @@
 import { scanForum } from './forum.mjs';
+import { handleVk, sendVk } from './vk-callback.mjs';
 
 const api= Deno.env.get('SUPABASE_URL');
 const role= Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -21,15 +22,8 @@ async function deliverVk() {
   const {token,jobs}=await rpc('pd_complaint_vk_claim');
   for (const job of jobs) {
     try {
-      const response=await fetch('https://api.vk.com/method/messages.send',{
-        method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
-        body:new URLSearchParams({v:'5.199',access_token:token,user_id:String(job.vk_id),
-          random_id:String(job.id),message:job.message})
-      });
-      const data=await response.json();
-      const entry=Array.isArray(data.response) && data.response.find(row=>String(row.peer_id)===String(job.vk_id));
-      if (response.ok && ((Number.isInteger(data.response) && data.response>0) ||
-        (entry && !entry.error && (entry.message_id>0 || entry.conversation_message_id>0)))) {
+      const result=await sendVk({token,recipient:job.vk_id,randomId:job.id,message:job.message});
+      if (result==='sent' || result==='blocked') {
         await rpc('pd_complaint_vk_done',{p_id:job.id,p_attempt:job.attempts});
       }
     } catch { /* Retry an unconfirmed delivery using the same VK random_id. */ }
@@ -39,6 +33,10 @@ async function deliverVk() {
 }
 
 Deno.serve(async request=>{
+  if (new URL(request.url).pathname.endsWith('/vk')) {
+    try { return await handleVk(request,rpc); }
+    catch { return new Response(null,{status:503}); }
+  }
   const key=request.headers.get('x-complaint-poll-key');
   if (request.method!=='POST' || !key || !/^[a-f0-9]{64}$/.test(key)) return new Response(null,{status:401});
   try {
