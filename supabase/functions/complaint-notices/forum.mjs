@@ -34,7 +34,14 @@ export function readList(html) {
   return {topics,next:safeUrl($('link[rel=next]').attr('href'),forum)?.href};
 }
 
-export function readAccused(html, id) {
+function nicknameCandidates(value) {
+  return value.normalize('NFKC')
+    .split(/[,;|]|\s+(?:[/+&]|и|and)\s+/iu)
+    .map(name=>name.trim())
+    .filter(name=>name.length<=80 && /\p{L}/u.test(name) && /^[\p{L}\p{M}\p{N}\p{P}\p{S}\s]+$/u.test(name));
+}
+
+export function readAccusedNicknames(html, id) {
   const $ = load(html);
   const topic = new RegExp('^/topic/'+id+'(?:-[^/]+)?/?$');
   const post = $('article [data-role=commentContent]').first();
@@ -43,18 +50,19 @@ export function readAccused(html, id) {
   post.find('br').replaceWith('\n');
   post.find('p,div,li').each((_, el)=>$(el).append('\n'));
   const lines = post.text().split(/\n/).map(line=>line.trim()).filter(Boolean);
-  const nickname = /^[\p{L}\p{N}][\p{L}\p{N}.'’\-]*(?:[\s_]+[\p{L}\p{N}][\p{L}\p{N}.'’\-]*){1,3}$/u;
-  const label = /^\s*(?:3[).:\-]\s*)?(?:[\p{L}]+\s+)?ник(?:нейм)?\s+(?:нарушител[яей]|лидера(?:\s*\/\s*министра)?|сотрудника(?:\s+полиции)?|обвиняемого)\s*(?:\([^)]{0,80}\)\s*)?[:：—-]\s*/iu;
-  const accused = lines.findIndex(line=>label.test(line));
-  if (accused>=0) {
-    const name=lines[accused].replace(label,'') || lines[accused+1] || '';
-    if (nickname.test(name) || /^[\p{L}\p{N}][\p{L}\p{N}.'’\-]{1,39}$/u.test(name)) return name;
-    return null;
+  const label = /^\s*(?:3[).:\-]\s*)?(?:[\p{L}]+\s+)?ник(?:и|неймы?)?\s+(?:нарушител(?:я|ей)|лидера(?:\s*\/\s*министра)?|сотрудник(?:а|ов)(?:\s+полиции)?|обвиняем(?:ого|ых))\s*(?:\([^)]{0,80}\)\s*)?[:：—-]\s*/iu;
+  const labeled = lines.flatMap((line,index)=>label.test(line)
+    ? nicknameCandidates(line.replace(label,'') || lines[index+1] || '') : []);
+  if (lines.some(line=>label.test(line))) return [...new Set(labeled)].slice(0,20);
+  const accountNumber = /^\d{3,16}$/;
+  if (accountNumber.test(lines[1] || '') && accountNumber.test(lines[3] || '') && nicknameCandidates(lines[0]).length) {
+    return nicknameCandidates(lines[2]).slice(0,20);
   }
-  if (/^\d{3,16}$/.test(lines[1] || '') && /^\d{3,16}$/.test(lines[3] || '') && nickname.test(lines[0]) && nickname.test(lines[2])) return lines[2];
   const plainPairs = lines.slice(0,2).map(line=>/^(.+?)\s+(\d{3,16})$/.exec(line));
-  if (plainPairs.length === 2 && plainPairs.every(pair=>pair && nickname.test(pair[1]))) return plainPairs[1][1];
-  return null;
+  if (plainPairs.length === 2 && plainPairs[0] && plainPairs[1] && nicknameCandidates(plainPairs[0][1]).length) {
+    return nicknameCandidates(plainPairs[1][1]).slice(0,20);
+  }
+  return [];
 }
 
 export async function scanForum(from, until, fetchImpl=fetch) {
@@ -109,8 +117,8 @@ export async function scanForum(from, until, fetchImpl=fetch) {
   const matched=[];
   for (let i=0;i<entries.length;i+=3) {
     const batch=await Promise.all(entries.slice(i,i+3).map(async topic=>{
-      const nickname=readAccused(await read(topic.url),topic.id);
-      return nickname ? {...topic,nickname,created_at:new Date(topic.timestamp).toISOString()} : null;
+      const nicknames=readAccusedNicknames(await read(topic.url),topic.id);
+      return nicknames.length ? {...topic,nicknames,created_at:new Date(topic.timestamp).toISOString()} : null;
     }));
     matched.push(...batch.filter(Boolean));
   }
