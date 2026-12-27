@@ -7,7 +7,7 @@ const DEPTS = new Set(['LSPD','SFPD','LVPD']);
 const TRACKS = new Set(['senior','leader','blacklist']);
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const CODE = /^[a-z0-9_\-]{2,80}$/i;
-const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,sanctions,proof,note,display_nickname,updated_at';
+const COLS = 'id,department,nickname,account_number,track,balance,warnings,reprimands,sanctions,proof,note,display_nickname,updated_at,site_login';
 const ITEM = 'id,title,audience,points_min,points_max,calc_type,requirements,daily_limit,weekly_limit,active,sort_order';
 const REWARD = 'id,title,audience,cost,cost_label,conditions,requires_approval,active,sort_order';
 const EXCHANGE_OPTIONS = {
@@ -52,7 +52,9 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
  const returnJSON=(code,value)=>{send(res,code,{ok:true,...value});return true;};
  const getMember=async (d,t,n)=>{
    const rows=await supabase('GET',`pd_quest_members?${qstr({select:COLS,department:`eq.${d}`,track:`eq.${t}`,limit:'300'})}`);
-   const matches=rows?.filter(x=>memberName(x.nickname)===memberName(n))||[];
+   const linked=rows?.find(x=>x.site_login===u.login);
+   if(linked)return linked;
+   const matches=rows?.filter(x=>!x.site_login&&memberName(x.nickname)===memberName(n))||[];
    return matches.length===1?matches[0]:null;
  };
  const canWork=()=>!!dept && (u.role==='senior'||u.role==='leader');
@@ -169,10 +171,12 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    const rows=await supabase('GET',`${table}?${qstr({select:kind==='quest'?ITEM:REWARD,id:`eq.${item_id}`,active:'eq.true',limit:'1'})}`);
    const x=rows?.[0];if(!x)throw new HttpError(404,'Пункт не найден');
    if(x.audience!=='all'&&x.audience!==track)throw new HttpError(403,'Недоступно для вашего ранга');
-   const member=await getMember(dept,track,u.nickname);
+   let member=await getMember(dept,track,u.nickname);
    if(!member&&kind==='reward')throw new HttpError(422,'Проверьте запись сотрудника в составе департамента');
    if(!member){
-      await supabase('POST','pd_quest_members?on_conflict=department,nickname,track&select=id', [{department:dept,nickname:u.nickname,track,balance:0}], {prefer:'resolution=ignore-duplicates,return=representation'});
+      await supabase('POST','pd_quest_members?on_conflict=department,nickname,track&select=id', [{department:dept,nickname:u.nickname,track,balance:0,site_login:u.login}], {prefer:'resolution=ignore-duplicates,return=representation'});
+      member=await getMember(dept,track,u.nickname);
+      if(!member)throw new HttpError(409,'Попросите руководителя привязать запись состава к вашему аккаунту');
    }
    const currency=kind==='reward'&&['senior_14','leader_14'].includes(item_id);
    const requestedQuantity=b.quantity??1;
@@ -237,21 +241,13 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
    return returnJSON(200,{item:result});
  }
  if(req.method==='POST'&&path==='/api/portal/quests/members'){
-   const b=await bodyJson(req,20000),d=manage?textField(b.department,8):dept,t=manage?textField(b.track,10):b.track==='blacklist'?'blacklist':'senior';
-   if(!DEPT_OK(d)||!TRACKS.has(t)||!(t==='blacklist'?canManageBlacklist(d):canEdit(d,t)))throw new HttpError(403,'Недоступно для этого департамента');
-   const nickname=textField(b.nickname,80);if(!/^[\p{L}\p{N}_.\- ]{3,80}$/u.test(nickname))throw new HttpError(400,'Неверный ник');
-   const record={department:d,track:t,nickname,account_number:textField(b.account_number,30),warnings:textField(b.warnings,180),note:textField(b.note,500)};
-   if(t==='blacklist'){
-     if(!record.warnings)throw new HttpError(400,'Укажите причину добавления в чёрный список');
-     if(Object.hasOwn(b,'proof_entries'))record.proof=encodeProof(b.proof_entries,HttpError);
-     record.blacklist_removed_at=null;
-     record.updated_at=new Date().toISOString();
-   }
-   const query={select:COLS};
-   if(t==='blacklist')query.on_conflict='department,nickname,track';
-   const created=await supabase('POST',`pd_quest_members?${qstr(query)}`,[record],
-     {prefer:t==='blacklist'?'resolution=merge-duplicates,return=representation':'return=representation'});
-   return returnJSON(201,{item:created?.[0]});
+   const data=await bodyJson(req,20000);
+   if(typeof data.site_login!=='string'||!data.site_login.trim())throw new HttpError(400,'Выберите зарегистрированного пользователя');
+   const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
+   const result=await rpc('pd_quest_roster_account',{p_token:token,p_action:'save',p_data:data},{
+     errors:{...WORKSPACE_ERRORS,PT409:'Пользователь уже в составе или требуется привязка старой записи'}
+   });
+   return returnJSON(201,{item:result});
  }
  const memberMatch=/^\/api\/portal\/quests\/members\/([0-9a-f-]{36})$/i.exec(path);
  if(req.method==='DELETE'&&memberMatch){

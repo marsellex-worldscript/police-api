@@ -88,9 +88,9 @@ function homepageButtonFields(item,HttpError){
   };
 }
 function profileVkUrl(value,HttpError){
-  if(typeof value!=='string'||!/^https:\/\/vk\.ru\/id[1-9]\d{0,19}$/.test(value))
-    throw new HttpError(400,'Укажите VK в формате https://vk.ru/id123456');
-  return value;
+  if(typeof value!=='string'||!/^https:\/\/vk\.ru\/[a-z0-9_][a-z0-9_.]{0,63}\/?$/i.test(value.trim()))
+    throw new HttpError(400,'Укажите ссылку VK, например https://vk.ru/marsellex');
+  return value.trim().replace(/\/$/,'');
 }
 function vkUrl(v,HttpError){
   const s=httpsUrl(v,250,HttpError);if(!s)return '';
