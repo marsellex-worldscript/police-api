@@ -315,7 +315,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     throw new HttpError(403,'Недостаточно прав');
   const developerSettings=path==='/api/portal/admin/site-versions' ||
     path==='/api/portal/admin/binder' ||
-    path==='/api/portal/admin/range/settings' ||
+    /^\/api\/portal\/admin\/range\/(?:settings|upload|prizes)(?:\/|$)/.test(path) ||
     /^\/api\/portal\/admin\/(?:homepage-panel|binder-guides)(?:\/|$)/.test(path);
   if(user.role==='admin'&&developerSettings)throw new HttpError(403,'Недостаточно прав');
   if(req.method==='GET'&&path==='/api/portal/admin/staff-complaints'){

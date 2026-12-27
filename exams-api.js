@@ -5,6 +5,7 @@ const SLUGS = new Set(['private', 'captain', 'attestation']);
 const NICK_RE = /^[A-Za-z0-9_]{3,32}$/;
 const ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MODE = new Set(['single', 'multiple', 'text']);
+const EXAM_ROLES = new Set(['officer','swat_commander','fbi_hrt_director','senior','leader','minister','admin','developer']);
 const MAX_OPTIONS = 12;
 const ipAttempts = new Map();
 
@@ -149,7 +150,11 @@ export function selectExamQuestions(bank,chapters,HttpError) {
 export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError,storageUpload,supabaseUrl}) {
   const path=url.pathname;
   if(path!=='/api/exams'&&!path.startsWith('/api/exams/')) return false;
-  if(!path.startsWith('/api/exams/admin/')) await identity(req);
+  if(!path.startsWith('/api/exams/admin/')) {
+    const user=await identity(req);
+    if(![user.role,...(user.roles ?? []).map(entry=>entry.role)].some(role=>EXAM_ROLES.has(role)))
+      throw new HttpError(403,'У вас нет прав для просмотра');
+  }
   const fields='id,exam_slug,question_order,title,description,image_url,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
   const known=slug=>{if(!SLUGS.has(slug))throw new HttpError(404,'Экзамен не найден');return slug;};
