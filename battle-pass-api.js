@@ -76,8 +76,9 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
   if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||adminActions.has(action)||prizeActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
   const user=await identity(req);
   if(!hasBattlePassAccess(user))throw new HttpError(403,'Боевой пропуск доступен сотрудникам полиции');
+  const managesPass=action==='review'||catalogActions.has(action)||adminActions.has(action)||prizeActions.has(action);
+  if(managesPass&&user.role!=='developer')throw new HttpError(403,'Недостаточно прав');
   if(prizeActions.has(action)){
-    if(!user.is_admin)throw new HttpError(403,'Недостаточно прав');
     res.setHeader('Cache-Control','no-store, private');
     if(action==='prize-image'){
       const image=await uploadPortalImage({req,bodyJson,HttpError,storageUpload,folder:'battle-pass',size:{width:960,height:700}});
@@ -98,7 +99,6 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
     send(res,200,result);
     return true;
   }
-  if((action==='review'||catalogActions.has(action)||adminActions.has(action))&&!user.is_admin)throw new HttpError(403,'Недостаточно прав');
   const input=await bodyJson(req,catalogActions.has(action)?10000:4500);
   if(!input||typeof input!=='object'||Array.isArray(input))throw new HttpError(400,'Проверьте данные операции');
   if(adminActions.has(action)){
