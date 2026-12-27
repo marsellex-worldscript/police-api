@@ -233,7 +233,29 @@ begin
     raise sqlstate 'PT400' using message='Проверьте заявку';
   end if;
   if p_action in ('edit','delete') then
-    if coalesce(p_data->>'id','') !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}
+    if coalesce(p_data->>'id','') !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+      or coalesce(p_data->>'revision','') !~ '^[1-9][0-9]{0,9}$' then
+      raise sqlstate 'PT400' using message='Откройте сбор заново';
+    end if;
+    event_id:=(p_data->>'id')::uuid;
+    select * into event_row from pd_admin_read_private.gatherings where id=event_id for update;
+    if not found then raise sqlstate 'PT404' using message='Сбор не найден'; end if;
+    if not pd_admin_read_private.gathering_manager(viewer) and
+      (p_action='delete' or event_row.author<>viewer_login or not pd_admin_read_private.can_create_gathering(viewer)) then
+      raise sqlstate 'PT403' using message='Недостаточно прав';
+    end if;
+    if event_row.revision<>(p_data->>'revision')::bigint then
+      raise sqlstate 'PT409' using message='Сбор уже изменился. Обновите страницу';
+    end if;
+    if p_action='delete' then
+      delete from pd_admin_read_private.gatherings where id=event_id;
+      return jsonb_build_object('ok',true,'id',event_id);
+    end if;
+  end if;
+  if p_action in ('submit','edit') then
+    if p_action='submit' and not pd_admin_read_private.can_create_gathering(viewer) then
+      raise sqlstate 'PT403' using message='Создавать сборы может старший состав и выше';
+    end if;
     title:=btrim(coalesce(p_data->>'title',''));
     description:=btrim(coalesce(p_data->>'description',''));
     cover:=nullif(p_data->>'cover','');
@@ -297,152 +319,6 @@ begin
       end if;
     else
       perform 1 from pd_admin_read_private.gatherings where id=event_id and state='approved' for share;
-      if not found then raise sqlstate 'PT404' using message='Сбор не найден'; end if;
-      if p_action='join' then
-        insert into pd_admin_read_private.gathering_members(gathering_id,login) values(event_id,viewer_login)
-        on conflict do nothing;
-      else
-        delete from pd_admin_read_private.gathering_members where gathering_id=event_id and login=viewer_login;
-      end if;
-    end if;
-  end if;
-  return jsonb_build_object('ok',true,'id',event_id);
-exception when invalid_datetime_format or datetime_field_overflow then
-  raise sqlstate 'PT400' using message='Проверьте дату и время сбора';
-end;
-$function$;
-      or coalesce(p_data->>'revision','') !~ '^[1-9][0-9]{0,9}
-    title:=btrim(coalesce(p_data->>'title',''));
-    description:=btrim(coalesce(p_data->>'description',''));
-    cover:=nullif(p_data->>'cover','');
-    if char_length(title) not between 3 and 120 or char_length(description) not between 1 and 6000
-      or coalesce(p_data->>'starts_at','') !~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}\+03:00$'
-      or (p_data->>'ends_at' is not null and (p_data->>'ends_at') !~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}\+03:00$') then
-      raise sqlstate 'PT400' using message='Проверьте название, описание и время сбора';
-    end if;
-    start_time:=(p_data->>'starts_at')::timestamptz;
-    end_time:=(p_data->>'ends_at')::timestamptz;
-    if end_time<=start_time then raise sqlstate 'PT400' using message='Окончание должно быть позже начала'; end if;
-    if cover is not null then
-      if char_length(cover)>400000 or char_length(cover)%4<>0 or cover !~ '^[A-Za-z0-9+/]+={0,2}$' then
-        raise sqlstate 'PT400' using message='Проверьте изображение, допустимый размер — 300 КБ';
-      end if;
-      bytes:=decode(cover,'base64');
-      if octet_length(bytes) not between 16 and 300000 or substring(bytes from 1 for 4)<>decode('52494646','hex')
-        or substring(bytes from 9 for 4)<>decode('57454250','hex') then
-        raise sqlstate 'PT400' using message='Изображение должно быть в формате WebP размером до 300 КБ';
-      end if;
-    end if;
-    insert into pd_admin_read_private.gatherings(author,title,description,starts_at,ends_at,cover)
-    values(viewer_login,title,description,start_time,end_time,cover) returning id into event_id;
-  else
-    if p_action is null or p_action not in ('join','leave','approve','reject')
-      or coalesce(p_data->>'id','') !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then
-      raise sqlstate 'PT400' using message='Откройте сбор заново';
-    end if;
-    event_id:=(p_data->>'id')::uuid;
-    if p_action in ('approve','reject') then
-      if not pd_admin_read_private.gathering_manager(viewer) then raise sqlstate 'PT403' using message='Недостаточно прав'; end if;
-      v_reason:=btrim(coalesce(p_data->>'reason',''));
-      if p_action='reject' and char_length(v_reason) not between 1 and 1000 then
-        raise sqlstate 'PT400' using message='Укажите причину отказа (до 1000 символов)';
-      end if;
-      update pd_admin_read_private.gatherings g set state=case p_action when 'approve' then 'approved' else 'rejected' end,
-        reason=case when p_action='reject' then v_reason end,reviewed_by=viewer_login,reviewed_at=now()
-      where g.id=event_id and g.state='pending' returning g.* into event_row;
-      if not found then raise sqlstate 'PT409' using message='Заявка уже рассмотрена'; end if;
-      if p_action='approve' then
-        insert into pd_admin_read_private.site_notices(actor,message,link)
-        values(event_row.author,'Организовал сбор: '||event_row.title,'gatherings.html?event='||event_id);
-      else
-        insert into pd_admin_read_private.site_notices(recipient,actor,message,link)
-        values(event_row.author,viewer_login,'Заявка на сбор отклонена: '||event_row.title,'gatherings.html?view=mine&event='||event_id);
-      end if;
-    else
-      perform 1 from pd_admin_read_private.gatherings where id=event_id and state='approved';
-      if not found then raise sqlstate 'PT404' using message='Сбор не найден'; end if;
-      if p_action='join' then
-        insert into pd_admin_read_private.gathering_members(gathering_id,login) values(event_id,viewer_login)
-        on conflict do nothing;
-      else
-        delete from pd_admin_read_private.gathering_members where gathering_id=event_id and login=viewer_login;
-      end if;
-    end if;
-  end if;
-  return jsonb_build_object('ok',true,'id',event_id);
-exception when invalid_datetime_format or datetime_field_overflow then
-  raise sqlstate 'PT400' using message='Проверьте дату и время сбора';
-end;
-$function$; then
-      raise sqlstate 'PT400' using message='Откройте сбор заново';
-    end if;
-    event_id:=(p_data->>'id')::uuid;
-    select * into event_row from pd_admin_read_private.gatherings where id=event_id for update;
-    if not found then raise sqlstate 'PT404' using message='Сбор не найден'; end if;
-    if not pd_admin_read_private.gathering_manager(viewer) and
-      (p_action='delete' or event_row.author<>viewer_login or not pd_admin_read_private.can_create_gathering(viewer)) then
-      raise sqlstate 'PT403' using message='Недостаточно прав';
-    end if;
-    if event_row.revision<>(p_data->>'revision')::bigint then
-      raise sqlstate 'PT409' using message='Сбор уже изменился. Обновите страницу';
-    end if;
-    if p_action='delete' then
-      delete from pd_admin_read_private.gatherings where id=event_id;
-      return jsonb_build_object('ok',true,'id',event_id);
-    end if;
-  end if;
-  if p_action in ('submit','edit') then
-    if p_action='submit' and not pd_admin_read_private.can_create_gathering(viewer) then
-      raise sqlstate 'PT403' using message='Создавать сборы может старший состав и выше';
-    end if;
-    title:=btrim(coalesce(p_data->>'title',''));
-    description:=btrim(coalesce(p_data->>'description',''));
-    cover:=nullif(p_data->>'cover','');
-    if char_length(title) not between 3 and 120 or char_length(description) not between 1 and 6000
-      or coalesce(p_data->>'starts_at','') !~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}\+03:00$'
-      or (p_data->>'ends_at' is not null and (p_data->>'ends_at') !~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}\+03:00$') then
-      raise sqlstate 'PT400' using message='Проверьте название, описание и время сбора';
-    end if;
-    start_time:=(p_data->>'starts_at')::timestamptz;
-    end_time:=(p_data->>'ends_at')::timestamptz;
-    if end_time<=start_time then raise sqlstate 'PT400' using message='Окончание должно быть позже начала'; end if;
-    if cover is not null then
-      if char_length(cover)>400000 or char_length(cover)%4<>0 or cover !~ '^[A-Za-z0-9+/]+={0,2}$' then
-        raise sqlstate 'PT400' using message='Проверьте изображение, допустимый размер — 300 КБ';
-      end if;
-      bytes:=decode(cover,'base64');
-      if octet_length(bytes) not between 16 and 300000 or substring(bytes from 1 for 4)<>decode('52494646','hex')
-        or substring(bytes from 9 for 4)<>decode('57454250','hex') then
-        raise sqlstate 'PT400' using message='Изображение должно быть в формате WebP размером до 300 КБ';
-      end if;
-    end if;
-    insert into pd_admin_read_private.gatherings(author,title,description,starts_at,ends_at,cover)
-    values(viewer_login,title,description,start_time,end_time,cover) returning id into event_id;
-  else
-    if p_action is null or p_action not in ('join','leave','approve','reject')
-      or coalesce(p_data->>'id','') !~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then
-      raise sqlstate 'PT400' using message='Откройте сбор заново';
-    end if;
-    event_id:=(p_data->>'id')::uuid;
-    if p_action in ('approve','reject') then
-      if not pd_admin_read_private.gathering_manager(viewer) then raise sqlstate 'PT403' using message='Недостаточно прав'; end if;
-      v_reason:=btrim(coalesce(p_data->>'reason',''));
-      if p_action='reject' and char_length(v_reason) not between 1 and 1000 then
-        raise sqlstate 'PT400' using message='Укажите причину отказа (до 1000 символов)';
-      end if;
-      update pd_admin_read_private.gatherings g set state=case p_action when 'approve' then 'approved' else 'rejected' end,
-        reason=case when p_action='reject' then v_reason end,reviewed_by=viewer_login,reviewed_at=now()
-      where g.id=event_id and g.state='pending' returning g.* into event_row;
-      if not found then raise sqlstate 'PT409' using message='Заявка уже рассмотрена'; end if;
-      if p_action='approve' then
-        insert into pd_admin_read_private.site_notices(actor,message,link)
-        values(event_row.author,'Организовал сбор: '||event_row.title,'gatherings.html?event='||event_id);
-      else
-        insert into pd_admin_read_private.site_notices(recipient,actor,message,link)
-        values(event_row.author,viewer_login,'Заявка на сбор отклонена: '||event_row.title,'gatherings.html?view=mine&event='||event_id);
-      end if;
-    else
-      perform 1 from pd_admin_read_private.gatherings where id=event_id and state='approved';
       if not found then raise sqlstate 'PT404' using message='Сбор не найден'; end if;
       if p_action='join' then
         insert into pd_admin_read_private.gathering_members(gathering_id,login) values(event_id,viewer_login)
