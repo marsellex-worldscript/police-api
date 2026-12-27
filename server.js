@@ -15,7 +15,7 @@ const PUBLIC_COLUMNS = 'id,department,nickname,account_number,punishment_type,ar
 const DEPARTMENTS = new Set(['LSPD', 'SFPD', 'LVPD']);
 const DEPARTMENT_ROLES = new Set(['leader','senior']);
 const SPECIAL_UNIT_ROLES = new Set(['swat_commander','fbi_hrt_director']);
-const GLOBAL_ROLES = new Set(['developer','admin','minister',...SPECIAL_UNIT_ROLES]);
+const GLOBAL_ROLES = new Set(['developer','admin','minister','officer',...SPECIAL_UNIT_ROLES]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REDEMPTION_TYPES = new Set(['none', 'payment', 'duty', 'conversation', 'demotion', 'other']);
 const SEARCH_RE = /^[\p{L}\p{N}_.\- ]{1,100}$/u;
@@ -319,9 +319,9 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
         const scoped=DEPARTMENT_ROLES.has(role);
         if(!LOGIN_RE.test(target)||!(scoped?DEPARTMENTS.has(department):GLOBAL_ROLES.has(role)&&department==='ALL'))
           throw new HttpError(400,'Выберите роль и департамент');
-        if(!user.is_admin&&!scoped) throw new HttpError(403,'Недостаточно прав');
+        if(!user.is_admin&&!scoped&&role!=='officer') throw new HttpError(403,'Недостаточно прав');
         const revoke=url.pathname.endsWith('/revoke');
-        if(!revoke&&user.role==='admin'&&!scoped&&!SPECIAL_UNIT_ROLES.has(role))
+        if(!revoke&&user.role==='admin'&&!scoped&&role!=='officer'&&!SPECIAL_UNIT_ROLES.has(role))
           throw new HttpError(403,'Недостаточно прав');
         const result=await rpc('pd_ws_change_role',{
           p_actor:user.login,p_target:target,p_role:role,p_dept:department,p_revoke:revoke

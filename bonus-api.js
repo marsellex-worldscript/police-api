@@ -1,3 +1,4 @@
+import {hasBonusAccess} from './section-access.js';
 import {uploadPortalImage} from './portal-image.js';
 import {randomInt} from 'node:crypto';
 import {replayRange} from './range-rules.mjs';
@@ -73,6 +74,8 @@ export async function handleBonusRequest({req,res,url,identity,rpc,supabase,body
   if (url.pathname.startsWith('/api/portal/admin/') && !['admin','developer'].includes(user.role))
     throw new HttpError(403,'Недостаточно прав');
   const action = url.pathname.split('/').at(-1);
+  if (['open','scratch','start','finish'].includes(action) && !hasBonusAccess(user))
+    throw new HttpError(403,'У вас нет прав для перехода в раздел бонусов');
   res.setHeader('Cache-Control','no-store, private');
 
   let result;
