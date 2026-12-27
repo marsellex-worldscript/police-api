@@ -141,19 +141,20 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
   async function identity(req) {
     const sessionToken = tokenFrom(req);
     const tokenHash = createHash('sha256').update(sessionToken).digest('hex');
-    const session = await rpc('pd_site_session_check', {p_hash:tokenHash});
+    const session = await rpc('pd_site_api_context', {p_hash:tokenHash});
     if (!session?.login) throw new HttpError(401, 'Session expired');
     const state = await rpc('ws_admin_access_state', {p_ws_session_token:sessionToken});
     if (Number(state?.ok) !== 1 || state.login?.trim().toLowerCase() !== session.login) {
       throw new HttpError(401, 'Session expired');
     }
     const login = session.login;
-    const r = await supabase('GET', `pd_ws_roles?${new URLSearchParams({select:'role,department,roles',login:`eq.${login}`,limit:'1'})}`);
-    const role = r?.[0]?.role || null;
-    const dept = r?.[0]?.department || null;
+    const role = session.role || null;
+    const dept = session.department || null;
     const all = ['developer','admin','minister'].includes(role);
     const editable = all ? [...DEPARTMENTS] : (role === 'leader' || role === 'senior') && DEPARTMENTS.has(dept) ? [dept] : [];
-    return { id: login, login, nickname: state.nickname || state.login, role, roles: r?.[0]?.roles ?? (role ? [{role,department:dept}] : []), role_department: dept, department: dept || '', is_admin: role === 'developer' || role === 'admin', editable_departments: editable };
+    return { id: login, login, nickname: state.nickname || state.login, role, roles: session.roles ?? [],
+      role_department: dept, department: dept || '', is_admin: role === 'developer' || role === 'admin',
+      editable_departments: editable, prime_role: session.prime_role || null };
   }
   function requireManager(user) {
     if (!['developer','admin','minister'].includes(user.role)) throw new HttpError(403,'Access denied');
@@ -225,7 +226,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true, portal_version_updates: true, quest_exchange_options: true, staff_complaints: true, suggestion_inline_images: true } });
+        return send(res, 200, { ok: true, service: 'police-api', database_configured: Boolean(env.SUPABASE_SECRET_KEY && env.SUPABASE_URL), features: { forum_avatar_import: true, leadership_order: true, chief_leadership_edit: true, handbook_edit: true, special_unit_directors: true, homepage_binder: true, binder_link_appearance: true, binder_guides: true, site_versions: true, homepage_quick_panel: true, dock_binder: true, personal_profile: true, bonus_rewards: true, unified_bonus_catalog: true, chief_log_activity: true, chief_event_reports: true, chief_vk_notifications: true, news_feed: true, news_post_delete: true, news_editor_buffer: true, news_cover_storage: true, personnel_files: true, handbook_important: true, quest_workspace: true, admin_role_parity: true, battle_pass: true, punishment_authorship: true, battle_pass_controls: true, quest_inline_controls: true, profile_avatar_upload: true, quest_roster_editors: true, rich_news_and_exchange_editor: true, exam_chapters: true, exam_question_images: true, multiple_roles: true, role_grant_permissions: true, portal_version_updates: true, quest_exchange_options: true, staff_complaints: true, suggestion_inline_images: true, prime_roles: true } });
       }
 
       if (req.method === 'POST' && url.pathname === '/api/auth/register') {
