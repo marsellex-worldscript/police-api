@@ -4,6 +4,7 @@ import {collectStaffOnline} from './staff-online.js';
 import {dispatchChiefVk,saveChiefVk} from './chief-vk.js';
 import {collectChiefNews,rotateChiefCollector} from './chief-log.js';
 import {uploadPortalImage} from './portal-image.js';
+import {hasBonusAccess} from './section-access.js';
 import {handleBonusRequest} from './bonus-api.js';
 // Police Department portal / staff administration. All mutations require an authenticated admin/developer.
 import { createHash, randomBytes } from 'node:crypto';
@@ -270,6 +271,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
     send(res,200,{ok:true,items});return true;
   }
   if(req.method==='GET'&&path==='/api/portal/chiefs'){
+    await identity(req);
     const cal=activityCalendar();
     const [chiefs,allAo]=await Promise.all([
       supabase('GET','pd_portal_chiefs?select=department,nickname,account_number,avatar_url'),
@@ -294,6 +296,7 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
   // Public demo configuration; only a privileged account can modify the catalog.
   const RANGE_COLUMNS='id,name,tier,hp,armor,image_url,icon,is_enabled,sort_order';
   if(req.method==='GET'&&path==='/api/portal/range'){
+    if(!hasBonusAccess(await identity(req)))throw new HttpError(403,'У вас нет прав для перехода в раздел бонусов');
     const [prizes,settings]=await Promise.all([
       supabase('GET',`pd_range_prizes?select=${RANGE_COLUMNS}&is_enabled=eq.true&order=sort_order.asc&limit=100`),
       supabase('GET','pd_range_settings?select=id,round_seconds,speed_multiplier,bonus_a,bonus_b,bonus_interval,max_extra_seconds&id=eq.1&limit=1')

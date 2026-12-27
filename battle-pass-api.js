@@ -1,3 +1,4 @@
+import {hasBattlePassAccess} from './section-access.js';
 import {uploadPortalImage} from './portal-image.js';
 const root='/api/portal/battle-pass/';
 const writeActions=new Set(['submit','reroll','claim','open','choose','review']);
@@ -74,6 +75,7 @@ export async function handleBattlePass({req,res,url,identity,rpc,bodyJson,send,H
   const action=url.pathname.slice(root.length);
   if(req.method!=='POST'||!(writeActions.has(action)||catalogActions.has(action)||adminActions.has(action)||prizeActions.has(action)||action==='heartbeat'))throw new HttpError(404,'Действие не найдено');
   const user=await identity(req);
+  if(!hasBattlePassAccess(user))throw new HttpError(403,'Боевой пропуск доступен сотрудникам полиции');
   if(prizeActions.has(action)){
     if(!user.is_admin)throw new HttpError(403,'Недостаточно прав');
     res.setHeader('Cache-Control','no-store, private');

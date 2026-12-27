@@ -148,7 +148,8 @@ export function selectExamQuestions(bank,chapters,HttpError) {
 
 export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError,storageUpload,supabaseUrl}) {
   const path=url.pathname;
-  if(!path.startsWith('/api/exams')) return false;
+  if(path!=='/api/exams'&&!path.startsWith('/api/exams/')) return false;
+  if(!path.startsWith('/api/exams/admin/')) await identity(req);
   const fields='id,exam_slug,question_order,title,description,image_url,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
   const known=slug=>{if(!SLUGS.has(slug))throw new HttpError(404,'Экзамен не найден');return slug;};
