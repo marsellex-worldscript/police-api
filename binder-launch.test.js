@@ -16,11 +16,17 @@ const reserved = {
 
 async function withApp(run, { reserve = () => reserved, vk = () => Response.json({ response: 123 }), env = {} } = {}) {
   const database = [];
+  const guestDatabase = [];
   const messages = [];
   const fetchImpl = async (input, options) => {
     if (input === 'https://example.supabase.co/rest/v1/rpc/pd_reserve_binder_launch') {
       const body = JSON.parse(options.body);
       database.push(body);
+      return Response.json(await reserve(body));
+    }
+    if (input === 'https://example.supabase.co/rest/v1/rpc/pd_reserve_guest_binder_launch') {
+      const body = JSON.parse(options.body);
+      guestDatabase.push(body);
       return Response.json(await reserve(body));
     }
     assert.equal(input, 'https://api.vk.com/method/messages.send');
@@ -37,15 +43,18 @@ async function withApp(run, { reserve = () => reserved, vk = () => Response.json
   });
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const request = async (body = payload, authorization = `Bearer ${sessionToken}`, contentType = 'application/json') => {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/binder/launch`, {
-      method: 'POST', headers: { 'Content-Type': contentType, Authorization: authorization },
+  const request = async (body = payload, authorization = `Bearer ${sessionToken}`, contentType = 'application/json', suffix = '') => {
+    const headers = { 'Content-Type': contentType };
+    if (authorization) headers.Authorization = authorization;
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/binder/launch${suffix}`, {
+      method: 'POST', headers,
       body: JSON.stringify(body)
     });
     return { status: response.status, body: await response.json(), retryAfter: response.headers.get('Retry-After') };
   };
   try {
-    await run({ request, database, messages });
+    const guestRequest = body => request(body, '', 'application/json', '/guest');
+    await run({ request, guestRequest, database, guestDatabase, messages });
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
@@ -150,3 +159,28 @@ test('VK transport failures are bounded and missing settings do not consume an e
     assert.equal(messages.length, 0);
   }, { env: { PS_VK_TOKEN: '' } });
 });
+
+test('guest launch accepts a nickname without authorization and marks it unverified', () => withApp(
+  async ({ guestRequest, guestDatabase, database, messages }) => {
+    const response = await guestRequest(payload);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, { ok: true, status: 'sent' });
+    assert.equal(database.length, 0);
+    assert.deepEqual(guestDatabase, [{
+      p_event_id: payload.event_id, p_character_name: 'Marsello Nelson'
+    }]);
+    assert.equal(messages[0].message, '⚒️ Marsello_Nelson запустил PS версии 2.19 30/12, в 00:48 МСК (ник не подтверждён)');
+  }
+));
+
+test('guest launches require consent and honor the guest quota', () => withApp(
+  async ({ guestRequest, guestDatabase, messages }) => {
+    assert.equal((await guestRequest({ ...payload, consent: false })).status, 403);
+    assert.equal(guestDatabase.length, 0);
+    const response = await guestRequest(payload);
+    assert.equal(response.status, 429);
+    assert.equal(response.retryAfter, '300');
+    assert.equal(messages.length, 0);
+  },
+  { reserve: () => ({ status: 'rate_limited', retry_after: 300 }) }
+));

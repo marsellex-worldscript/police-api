@@ -209,7 +209,9 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     res.end(JSON.stringify(data));
   }
 
-  const binderLaunch = createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, tokenFrom, send, HttpError });
+  const launchOptions = { env, fetchImpl, rpc, bodyJson, tokenFrom, send, HttpError };
+  const binderLaunch = createBinderLaunchHandler(launchOptions);
+  const guestBinderLaunch = createBinderLaunchHandler({ ...launchOptions, guest: true });
 
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -226,6 +228,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       if (req.method === 'OPTIONS') return send(res, 204, {});
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'POST' && url.pathname === '/api/binder/launch') return await binderLaunch(req, res);
+      if (req.method === 'POST' && url.pathname === '/api/binder/launch/guest') return await guestBinderLaunch(req, res);
       if (await handlePortalRequest({ req, res, url, supabase, identity, rpc, bodyJson, send, HttpError, tokenFrom, limitLogin, storageUpload, theftLeaderboard, loadForumComplaints, fetchImpl, forumAvatar: value => fetchForumAvatar(value,{fetchImpl}) })) return;
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 

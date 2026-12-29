@@ -15,10 +15,11 @@ function normalizeName(value) {
   return value.trim().replace(/[ _]+/g, ' ');
 }
 
-async function sendLaunchToVk({ fetchImpl, token, peerId, reservation, version }) {
+async function sendLaunchToVk({ fetchImpl, token, peerId, reservation, version, guest }) {
   const acceptedAt = new Date(reservation.accepted_at);
   const nickname = reservation.character_name.replaceAll(' ', '_');
-  const message = `⚒️ ${nickname} запустил PS версии ${version} ${moscowDate.format(acceptedAt)}, в ${moscowTime.format(acceptedAt)} МСК`;
+  const verification = guest ? ' (ник не подтверждён)' : '';
+  const message = `⚒️ ${nickname} запустил PS версии ${version} ${moscowDate.format(acceptedAt)}, в ${moscowTime.format(acceptedAt)} МСК${verification}`;
   const response = await fetchImpl('https://api.vk.com/method/messages.send', {
     method: 'POST',
     body: new URLSearchParams({
@@ -43,11 +44,11 @@ async function sendLaunchToVk({ fetchImpl, token, peerId, reservation, version }
   return { sent, status: response.status, code: Number.isInteger(code) ? code : undefined };
 }
 
-export function createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, tokenFrom, send, HttpError }) {
+export function createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, tokenFrom, send, HttpError, guest = false }) {
   let pending = 0;
 
   return async (req, res) => {
-    const token = tokenFrom(req);
+    const token = guest ? null : tokenFrom(req);
     const input = await bodyJson(req, 1024);
     const { character_name: name, binder_version: version, event_id: id, consent } = input;
     const characterName = typeof name === 'string' && name.length <= 64 ? normalizeName(name) : '';
@@ -64,18 +65,19 @@ export function createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, token
       console.warn('[binder-launch] VK configuration unavailable');
       throw new HttpError(503, 'Launch notifications unavailable');
     }
-    if (pending >= 16) {
+    if (pending >= (guest ? 4 : 16)) {
       res.setHeader('Retry-After', '60');
       throw new HttpError(429, 'Too many launch requests');
     }
 
     pending++;
     try {
-      const reservation = await rpc('pd_reserve_binder_launch', {
-        p_session_hash: createHash('sha256').update(token).digest('hex'),
-        p_event_id: id,
-        p_character_name: characterName
-      });
+      const event = { p_event_id: id, p_character_name: characterName };
+      const reservation = guest
+        ? await rpc('pd_reserve_guest_binder_launch', event)
+        : await rpc('pd_reserve_binder_launch', {
+          ...event, p_session_hash: createHash('sha256').update(token).digest('hex')
+        });
       switch (reservation?.status) {
         case 'unauthorized':
           throw new HttpError(401, 'Session expired');
@@ -92,7 +94,7 @@ export function createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, token
           throw new HttpError(503, 'Launch notifications unavailable');
       }
 
-      const delivery = await sendLaunchToVk({ fetchImpl, token: vkToken, peerId, reservation, version })
+      const delivery = await sendLaunchToVk({ fetchImpl, token: vkToken, peerId, reservation, version, guest })
         .catch(() => null);
       if (!delivery?.sent) {
         console.warn('[binder-launch] VK delivery failed', {
