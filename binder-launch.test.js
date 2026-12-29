@@ -11,7 +11,7 @@ const payload = {
 };
 const reserved = {
   status: 'reserved', character_name: 'Marsello Nelson',
-  accepted_at: '2026-12-29T20:48:00Z', random_id: -42
+  accepted_at: '2026-12-29T21:48:00Z', random_id: -42
 };
 
 async function withApp(run, { reserve = () => reserved, vk = () => Response.json({ response: 123 }), env = {} } = {}) {
@@ -62,7 +62,7 @@ test('sends one VK message with the verified profile name, server time and confi
     }]);
     assert.deepEqual(messages, [{
       v: '5.199', access_token: 'vk_test_token', peer_id: '2000000001', random_id: '-42',
-      message: '🟢 Запуск Police Script\n\nПользователь: Marsello Nelson\nВерсия биндера: 2.19\nВремя запуска: 23:48 МСК'
+      message: '⚒️ Marsello_Nelson запустил PS версии 2.19 30/12, в 00:48 МСК'
     }]);
   },
   { vk: () => Response.json({ response: [{ peer_id: 2000000001, message_id: 0, conversation_message_id: 44 }] }) }

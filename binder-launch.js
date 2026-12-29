@@ -4,6 +4,9 @@ const eventIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-
 const namePattern = /^[\p{L}\p{N}]+(?:[ '-][\p{L}\p{N}]+)+$/u;
 const versionPattern = /^\d{1,4}\.\d{1,4}(?:\.\d{1,4})?$/;
 const fields = ['character_name', 'binder_version', 'event_id', 'consent'];
+const moscowDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit'
+});
 const moscowTime = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
 });
@@ -13,13 +16,9 @@ function normalizeName(value) {
 }
 
 async function sendLaunchToVk({ fetchImpl, token, peerId, reservation, version }) {
-  const message = [
-    '🟢 Запуск Police Script',
-    '',
-    `Пользователь: ${reservation.character_name}`,
-    `Версия биндера: ${version}`,
-    `Время запуска: ${moscowTime.format(new Date(reservation.accepted_at))} МСК`
-  ].join('\n');
+  const acceptedAt = new Date(reservation.accepted_at);
+  const nickname = reservation.character_name.replaceAll(' ', '_');
+  const message = `⚒️ ${nickname} запустил PS версии ${version} ${moscowDate.format(acceptedAt)}, в ${moscowTime.format(acceptedAt)} МСК`;
   const response = await fetchImpl('https://api.vk.com/method/messages.send', {
     method: 'POST',
     body: new URLSearchParams({
