@@ -2,6 +2,7 @@ import http from 'node:http';
 import { createTheftLeaderboard } from './theft-leaderboard.js';
 import { createStaffProfileLookup } from './staff-profiles.js';
 import { fetchForumAvatar } from './forum-avatar.js';
+import { createBinderLaunchHandler } from './binder-launch.js';
 import { handleExamRequest } from './exams-api.js';
 import { handlePortalRequest } from './portal-api.js';
 import { forumComplaints } from './forum-complaints.js';
@@ -208,6 +209,8 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
     res.end(JSON.stringify(data));
   }
 
+  const binderLaunch = createBinderLaunchHandler({ env, fetchImpl, rpc, bodyJson, tokenFrom, send, HttpError });
+
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -222,6 +225,7 @@ export function createApp({ env = process.env, fetchImpl = fetch } = {}) {
       res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
       if (req.method === 'OPTIONS') return send(res, 204, {});
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'POST' && url.pathname === '/api/binder/launch') return await binderLaunch(req, res);
       if (await handlePortalRequest({ req, res, url, supabase, identity, rpc, bodyJson, send, HttpError, tokenFrom, limitLogin, storageUpload, theftLeaderboard, loadForumComplaints, fetchImpl, forumAvatar: value => fetchForumAvatar(value,{fetchImpl}) })) return;
       if (await handleExamRequest({ req, res, url, supabase, identity, bodyJson, send, HttpError, storageUpload, supabaseUrl: env.SUPABASE_URL?.replace(/\/$/, '') })) return;
 
