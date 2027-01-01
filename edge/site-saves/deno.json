@@ -1,0 +1,7 @@
+{
+  "imports": {
+    "sharp": "./render-only.js",
+    "cheerio": "./render-only.js",
+    "sanitize-html": "npm:sanitize-html@2.18.2"
+  }
+}
