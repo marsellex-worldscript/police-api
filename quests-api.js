@@ -203,8 +203,8 @@ export async function handleQuestsRequest({req,res,url,supabase,identity,rpc,bod
      if(points===0 && !x.requires_approval)throw new HttpError(400,'Нужно согласование');
    }else{
      const min=Number(x.points_min),max=Number(x.points_max),mode=x.calc_type;
-     if(mode==='online')points=Math.round(qty*.20*100)/100;
-     else if(mode==='premium')points=Math.floor(qty/50000)*4;
+     if(mode==='online')points=Math.round(qty*(min||.20)*100)/100;
+     else if(mode==='premium')points=Math.floor(qty/50000)*(min||4);
      else if(mode==='per_unit'){if(!Number.isInteger(qty)||qty>20)throw new HttpError(400,'Количество от 1 до 20');points=min*qty}
      else if(mode==='range')points=num(b.points,min,max);
      else points=min;
