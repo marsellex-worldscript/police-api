@@ -150,12 +150,14 @@ export function selectExamQuestions(bank,chapters,HttpError) {
 export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,send,HttpError,storageUpload,supabaseUrl}) {
   const path=url.pathname;
   if(path!=='/api/exams'&&!path.startsWith('/api/exams/')) return false;
+  let examinee;
   if(!path.startsWith('/api/exams/admin/')) {
-    const user=await identity(req);
-    if(![user.role,...(user.roles ?? []).map(entry=>entry.role)].some(role=>EXAM_ROLES.has(role)))
+    examinee=await identity(req);
+    if(![examinee.role,...(examinee.roles ?? []).map(entry=>entry.role)].some(role=>EXAM_ROLES.has(role)))
       throw new HttpError(403,'У вас нет прав для просмотра');
   }
   const fields='id,exam_slug,question_order,title,description,image_url,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
+  const resultFields='id,exam_slug,nickname,profile_login,score,total,pass_percent,status,submitted_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
   const questionEditor=async()=>{
     const user=await identity(req);
@@ -190,6 +192,8 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     const filters=new URLSearchParams({id:'eq.'+id,exam_slug:'eq.'+slug,expires_at:'gt.'+new Date().toISOString(),limit:'1'});
     const [session]=await supabase('GET','pd_exam_sessions?'+filters);
     if(!session)throw new HttpError(404,'Попытка истекла. Начни экзамен заново');
+    if(!session.profile_login)throw new HttpError(409,'Начни экзамен заново, чтобы привязать его к профилю');
+    if(session.profile_login!==examinee.login)throw new HttpError(403,'Эта попытка привязана к другому профилю');
     return session;
   };
   if(req.method==='GET'&&examMatch){
@@ -206,7 +210,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     const now=new Date().toISOString();
     await supabase('DELETE','pd_exam_sessions?'+new URLSearchParams({expires_at:'lt.'+now}));
     const [session]=await supabase('POST','pd_exam_sessions?select=id',{
-      exam_slug:exam.slug,nickname,questions,pass_percent:exam.pass_percent
+      exam_slug:exam.slug,nickname,profile_login:examinee.login,questions,pass_percent:exam.pass_percent
     },{prefer:'return=representation'});
     if(!session)throw new HttpError(502,'Не удалось начать экзамен');
     send(res,201,{ok:true,session_id:session.id,exam,questions:questions.map(publicQuestion)});return true;
@@ -234,11 +238,11 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     throttle(req,HttpError);
     const slug=known(submitMatch[1]),input=await bodyJson(req,180000);
     const session=await sessionById(input.session_id,slug);
-    const {nickname,questions,pass_percent}=session;
+    const {nickname,profile_login,questions,pass_percent}=session;
     const {score,review}=grade(questions,input.answers,session.progress,HttpError), total=questions.length;
     const status=review.some(row=>row.manual)?'pending_review':score/total*100>=pass_percent?'passed':'failed';
-    const out=await supabase('POST','pd_exam_attempts?select=id,exam_slug,nickname,score,total,pass_percent,status,submitted_at',{
-      exam_slug:slug,nickname,answers:input.answers,review,score,total,pass_percent,status,session_id:session.id
+    const out=await supabase('POST','pd_exam_attempts?select='+resultFields,{
+      exam_slug:slug,nickname,profile_login,answers:input.answers,review,score,total,pass_percent,status,session_id:session.id
     },{prefer:'return=representation',conflictMessage:'Эта попытка уже отправлена'});
     if(!out?.[0])throw new HttpError(502,'Не удалось сохранить результат');
     send(res,201,{ok:true,result:out[0]});return true;
@@ -253,7 +257,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     const status=url.searchParams.get('status')||'';
     if(slug&&!SLUGS.has(slug))throw new HttpError(400,'Неизвестный экзамен');
     if(status&&!['passed','failed','pending_review'].includes(status))throw new HttpError(400,'Неизвестный статус');
-    const q=new URLSearchParams({select:'id,exam_slug,nickname,score,total,pass_percent,status,submitted_at',order:'submitted_at.desc,id.desc',limit:String(limit+1),offset:String(offset)});
+    const q=new URLSearchParams({select:resultFields,order:'submitted_at.desc,id.desc',limit:String(limit+1),offset:String(offset)});
     if(slug)q.set('exam_slug',`eq.${slug}`);
     if(status)q.set('status',`eq.${status}`);
     const rows=await supabase('GET',`pd_exam_attempts?${q}`);
@@ -284,7 +288,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   if(req.method==='GET'&&detailMatch){
     await admin();const id=detailMatch[1];
     if(!ID_RE.test(id))throw new HttpError(400,'Неверный ID сдачи');
-    const q=new URLSearchParams({id:`eq.${id}`,select:'id,exam_slug,nickname,answers,review,score,total,pass_percent,status,submitted_at',limit:'1'});
+    const q=new URLSearchParams({id:`eq.${id}`,select:resultFields+',answers,review',limit:'1'});
     const found=await supabase('GET',`pd_exam_attempts?${q}`);
     if(!found.length)throw new HttpError(404,'Результат не найден');
     const attempt=found[0];

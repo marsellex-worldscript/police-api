@@ -41,19 +41,25 @@ test('RP stages lock answers and a pending exam is resolved only after manual ma
     }
     throw Error(path);
   };
-  const request=async(method,path,data,role='developer')=>{
+  const request=async(method,path,data,role='developer',login='qa_review')=>{
     let result;
     await handleExamRequest({req:{method,socket:{remoteAddress:'exam-test'}},res:{},url:new URL('https://example.test/api/exams'+path),
-      supabase,identity:async()=>({login:'qa_review',role}),bodyJson:async()=>data,send:(_res,_code,body)=>{result=body;},HttpError});
+      supabase,identity:async()=>{
+        if(!login)throw new HttpError(401,'Sign in required');
+        return {login,role};
+      },bodyJson:async()=>data,send:(_res,_code,body)=>{result=body;},HttpError});
     return result;
   };
-  const start=await request('POST','/attestation/start',{nickname:'QA_Officer'});
+  await assert.rejects(request('POST','/attestation/start',{nickname:'QA_Officer'},'officer',null),{status:401});
+  const start=await request('POST','/attestation/start',{nickname:'QA_Officer',profile_login:'another_account'});
+  assert.equal(session.profile_login,'qa_review');
   assert.equal(start.questions[1].rp_stage.prompt,'Начальная ситуация');
   assert.equal(start.questions[0].options[0].correct,undefined);
   assert.equal(start.questions[1].rp_steps,undefined);
   assert.equal(start.questions[0].image_url,null);
   assert.equal(start.questions[1].image_url,imageUrl);
   const step={session_id:id,question_id:'q2',answer:'Ответ на этапе'};
+  await assert.rejects(request('POST','/attestation/step',{...step,index:0},'officer','another_account'),{status:403});
   await assert.rejects(request('POST','/attestation/step',{...step,index:1}),{status:409});
   const first=await request('POST','/attestation/step',{...step,index:0});
   assert.equal(first.stage.prompt,'Следующий этап');
@@ -61,7 +67,12 @@ test('RP stages lock answers and a pending exam is resolved only after manual ma
   await assert.rejects(request('POST','/attestation/step',{...step,index:0,answer:'Попытка правки'}),{status:409});
   await request('POST','/attestation/step',{...step,index:1});
   assert.equal((await request('POST','/attestation/step',{...step,index:2})).stage,null);
-  await request('POST','/attestation/submit',{session_id:id,answers:{q1:{choice_ids:['yes']},q2:{}}});
+  const submission={session_id:id,answers:{q1:{choice_ids:['yes']},q2:{}}};
+  await assert.rejects(request('POST','/attestation/submit',submission,'officer','another_account'),{status:403});
+  const {result:submitted}=await request('POST','/attestation/submit',{...submission,profile_login:'another_account'});
+  assert.equal(submitted.profile_login,'qa_review');
+  assert.equal(attempt.profile_login,'qa_review');
+  assert.equal(attempt.nickname,'QA_Officer');
   assert.equal(attempt.status,'pending_review');
   assert.equal(attempt.score,1);
   assert.equal(attempt.review[1].stages.length,3);
