@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import http from 'node:http';
 import { createTheftLeaderboard } from './theft-leaderboard.js';
 import { createStaffProfileLookup } from './staff-profiles.js';

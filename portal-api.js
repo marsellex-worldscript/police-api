@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {collectChiefManual} from './chief-manual.js';
 import {collectChiefOnline} from './chief-online.js';
 import {collectStaffOnline} from './staff-online.js';

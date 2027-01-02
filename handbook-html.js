@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import sanitizeHtml from 'sanitize-html';
 
 const color = /^(?:#[\da-f]{3,8}|[a-z]{1,22}|rgba?\([\d.,%\s]+\)|hsla?\([\d.,%\s]+\))$/i;
