@@ -41,7 +41,7 @@ test('RP stages lock answers and a pending exam is resolved only after manual ma
     }
     throw Error(path);
   };
-  const request=async(method,path,data,role='admin')=>{
+  const request=async(method,path,data,role='developer')=>{
     let result;
     await handleExamRequest({req:{method,socket:{remoteAddress:'exam-test'}},res:{},url:new URL('https://example.test/api/exams'+path),
       supabase,identity:async()=>({login:'qa_review',role}),bodyJson:async()=>data,send:(_res,_code,body)=>{result=body;},HttpError});
@@ -79,7 +79,7 @@ test('RP stages lock answers and a pending exam is resolved only after manual ma
 test('question pictures are uploaded only by exam editors and are optional on save',async()=>{
   const png=await sharp({create:{width:32,height:20,channels:3,background:'#74b6ff'}}).png().toBuffer();
   const storageUploads=[],saved=[];
-  const request=async(method,path,data,role='admin')=>{
+  const request=async(method,path,data,role='developer')=>{
     let result;
     await handleExamRequest({
       req:{method},res:{},url:new URL('https://example.test/api/exams/admin'+path),supabaseUrl,
@@ -94,7 +94,10 @@ test('question pictures are uploaded only by exam editors and are optional on sa
     return result;
   };
   const upload={base64:png.toString('base64')};
-  await assert.rejects(request('POST','/question-image',upload,'minister'),{status:403});
+  for(const role of ['minister','admin']){
+    await assert.rejects(request('POST','/question-image',upload,role),{status:403});
+    await assert.rejects(request('POST','/questions',{title:'Вопрос'},role),{status:403});
+  }
   await assert.rejects(request('POST','/question-image',{base64:'YQ=='}),{status:400});
   const result=await request('POST','/question-image',upload,'developer');
   assert.match(storageUploads[0].path,/^exam-questions\/[a-f0-9]{32}\.webp$/);

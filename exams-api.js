@@ -157,6 +157,11 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   }
   const fields='id,exam_slug,question_order,title,description,image_url,answer_mode,allow_custom,options,accepted_text,chapter,rp_steps,created_at,updated_at';
   const admin=async()=>{const u=await identity(req);if(!['admin','developer'].includes(u.role))throw new HttpError(403,'Доступно только администратору или разработчику');return u;};
+  const questionEditor=async()=>{
+    const user=await identity(req);
+    if(user.role!=='developer')throw new HttpError(403,'Настройка вопросов доступна только разработчику');
+    return user;
+  };
   const known=slug=>{if(!SLUGS.has(slug))throw new HttpError(404,'Экзамен не найден');return slug;};
   const getExam=async slug=>{const a=await supabase('GET',`pd_exams?${new URLSearchParams({slug:`eq.${known(slug)}`,select:'slug,title,description,pass_percent,active,chapters',limit:'1'})}`);if(!a?.length)throw new HttpError(404,'Экзамен не найден');return a[0];};
   const getQuestions=slug=>supabase('GET',`pd_exam_questions?${new URLSearchParams({exam_slug:`eq.${known(slug)}`,select:fields,order:'chapter.asc,question_order.asc,created_at.asc,id.asc',limit:'1000'})}`);
@@ -168,7 +173,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   const questionMatch=/^\/api\/exams\/admin\/questions\/([0-9a-f-]+)$/i.exec(path);
 
   if(req.method==='POST'&&path==='/api/exams/admin/question-image'){
-    await admin();
+    await questionEditor();
     const {url:image_url}=await uploadPortalImage({
       bodyJson,req,HttpError,storageUpload,folder:'exam-questions',size:{width:1600,height:1600}
     });
@@ -293,11 +298,11 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     send(res,200,{ok:true,attempt:publicAttempt,review,snapshot_available});return true;
   }
   if(req.method==='GET'&&manageMatch){
-    await admin();const exam=await getExam(manageMatch[1]);const questions=await getQuestions(exam.slug);
+    await questionEditor();const exam=await getExam(manageMatch[1]);const questions=await getQuestions(exam.slug);
     send(res,200,{ok:true,exam,questions});return true;
   }
   if(req.method==='PATCH'&&manageMatch){
-    await admin(); const slug=known(manageMatch[1]); const input=await bodyJson(req,5000);
+    await questionEditor(); const slug=known(manageMatch[1]); const input=await bodyJson(req,5000);
     const patch={updated_at:new Date().toISOString()};
     if(Object.hasOwn(input,'title')){const v=String(input.title||'').trim();if(v.length<3||v.length>160)throw new HttpError(400,'Название должно содержать 3–160 символов');patch.title=v;}
     if(Object.hasOwn(input,'description')){const v=String(input.description||'').trim();if(v.length>2000)throw new HttpError(400,'Описание слишком длинное');patch.description=v;}
@@ -307,7 +312,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
     send(res,200,{ok:true});return true;
   }
   if(req.method==='POST'&&path==='/api/exams/admin/questions'){
-    const u=await admin();const input=await bodyJson(req,30000);
+    const u=await questionEditor();const input=await bodyJson(req,30000);
     const question={...validateQuestion(input,HttpError,supabaseUrl),created_by:u.login,updated_by:u.login};
     const out=await supabase('POST','pd_exam_questions?select=id',question,{prefer:'return=representation'});
     if(!out?.[0])throw new HttpError(502,'Вопрос не создан');
@@ -315,7 +320,7 @@ export async function handleExamRequest({req,res,url,supabase,identity,bodyJson,
   }
   if(questionMatch){
     const id=questionMatch[1];if(!ID_RE.test(id))throw new HttpError(400,'Неверный ID вопроса');
-    const u=await admin();
+    const u=await questionEditor();
     if(req.method==='PATCH'){
       const input=await bodyJson(req,30000);
       const question={...validateQuestion(input,HttpError,supabaseUrl),updated_by:u.login,updated_at:new Date().toISOString()};

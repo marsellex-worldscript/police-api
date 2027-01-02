@@ -815,10 +815,18 @@ export async function handlePortalRequest({ req,res,url,supabase,identity,rpc,bo
         appointed>activityCalendar().today))
         throw new HttpError(400,'Укажите корректную дату назначения');
       if(appointed&&!nickname)throw new HttpError(400,'Для сохранения срока укажите ник шефа');
-      const result=await rpc('pd_save_leadership_chief',{
+      const changingSecondTerm=Object.hasOwn(body,'second_appointed_on');
+      const second=body.second_appointed_on;
+      if(changingSecondTerm&&second!==null&&(
+        !/^\d{4}-\d{2}-\d{2}$/.test(second||'') ||
+        !Number.isFinite(Date.parse(second+'T12:00:00Z')) || isoDate(new Date(second+'T12:00:00Z'))!==second ||
+        !appointed || second<=appointed || second>activityCalendar().today))
+        throw new HttpError(400,'Второй срок должен начаться после первого и не позже сегодняшнего дня');
+      const result=await rpc(changingSecondTerm?'pd_save_leadership_chief_term':'pd_save_leadership_chief',{
         p_slot:slot,p_nickname:nickname,p_avatar_url:avatar_url,p_vk_url:vk_url,p_forum_url:forum_url,
-        p_gender:gender,p_account_number:account,p_appointed_on:appointed,p_actor:user.login
-      });
+        p_gender:gender,p_account_number:account,p_appointed_on:appointed,p_actor:user.login,
+        ...(changingSecondTerm?{p_second_appointed_on:second}:{})
+      },{errors:{PT400:'Проверьте даты первого и второго срока'}});
       send(res,200,result);return true;
     }
     const record={nickname,avatar_url,vk_url,forum_url,gender,updated_by:user.login,updated_at:new Date().toISOString()};
